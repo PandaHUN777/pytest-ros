@@ -10,11 +10,13 @@ A pytest plugin for integration testing of ROS 2 systems.
 
 ## Dependencies
 
-Required:
+Provided by your ROS 2 installation, not by PyPI:
 
-- `pytest>=7`, `pyyaml`: installed with the package.
-- `rclpy`: comes from your ROS 2 installation, not from PyPI.
-- `psutil`: imported by the process manager but not yet declared in `pyproject.toml`, so install it yourself.
+- `rclpy`: used by the fixtures and the monitor.
+- `sensor_msgs`: used by `VideoRecorder`.
+- Any message, service, or launch packages your tests use.
+
+These are not listed in the package metadata, because `pip` cannot install them. Install them with your ROS distribution (for example `sudo apt install ros-<distro>-ros-base`) and source ROS before running pytest. Without a sourced ROS environment the plugin still loads, but the fixtures cannot run.
 
 Development extra: `pip install pytest-ros[dev]` adds `hatch`, `black`, and `pytest-cov`.
 
@@ -30,7 +32,7 @@ source /path/to/ros_ws/install/setup.bash   # optional overlay
 Then install into the ROS Python, as is common for ROS packages from PyPI:
 
 ```bash
-pip install --break-system-packages pytest-ros psutil
+pip install --break-system-packages pytest-ros
 pytest
 ```
 
@@ -39,11 +41,17 @@ Or install into a virtual environment, keeping it separate from apt-installed pa
 ```bash
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
-pip install pytest-ros psutil
+pip install pytest-ros
 pytest
 ```
 
 Every pytest run must start from a shell with ROS sourced. The plugin loads automatically and its `ros_context` fixture is autouse.
+
+Recent `opencv-python-headless` releases require NumPy 2, while ROS distributions on Ubuntu ship NumPy 1 through apt, so `pip` installs NumPy 2 alongside the ROS copy. If a ROS package you use, such as `cv_bridge`, needs NumPy 1, add a constraint and `pip` will pick a compatible OpenCV release:
+
+```bash
+pip install pytest-ros "numpy<2"
+```
 
 ## Fixtures
 
