@@ -38,10 +38,6 @@ pytest_ros = "pytest_ros.plugin"
 [tool.hatch.version]
 source = "vcs"
 
-[tool.hatch.version.raw-options]
-# PyPI rejects local version labels (e.g. "+g<hash>"), so drop them
-local_scheme = "no-local-version"
-
 [tool.hatch.build.hooks.vcs]
 version-file = "src/pytest_ros/_version.py"
 
