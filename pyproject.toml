@@ -52,5 +52,24 @@ allow-direct-references = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
+# The installed plugin is disabled for this suite because its autouse fixture
+# fails without rclpy (issue #6). tests/conftest.py registers it when rclpy is
+# available.
+addopts = ["-p", "no:pytest_ros", "--strict-markers"]
+markers = [
+    "ros: needs a sourced ROS 2 environment; skipped when rclpy is not importable",
+]
+xfail_strict = true
 log_cli = true
 log_cli_level = "INFO"
+
+[tool.coverage.run]
+source = ["pytest_ros"]
+branch = true
+# Also measure the pytest sessions that the plugin tests start in subprocesses.
+patch = ["subprocess"]
+omit = ["*/pytest_ros/_version.py"]
+
+[tool.coverage.report]
+show_missing = true

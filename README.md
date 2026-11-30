@@ -172,3 +172,7 @@ def test_camera(ros_monitor, tmp_path):
 ```
 
 The file is created when the first frame arrives, so no file is created if no frame is received. `stop()` does not destroy the node.
+
+## Development
+
+See [`tests/README.md`](tests/README.md) for running the test suite, the ROS integration tests, and coverage.

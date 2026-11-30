@@ -65,3 +65,48 @@ jobs:
           for fixture in ros_context ros_process_manager ros_monitor; do
             grep -q "^$fixture\b" fixtures.txt || { echo "::error::fixture $fixture is not registered"; exit 1; }
           done
+
+      - name: Run the test suite against the installed wheel
+        run: |
+          # tests/ imports pytest_ros from the wheel: src/ is never on sys.path.
+          # Without ROS, tests marked `ros` are skipped.
+          "$RUNNER_TEMP/venv/bin/pip" install pytest-cov
+          "$RUNNER_TEMP/venv/bin/pytest" --cov --cov-report=term
+
+  ros-integration:
+    name: Test with ROS 2 ${{ matrix.ros-distro }}
+    runs-on: ubuntu-latest
+    container: ros:${{ matrix.ros-distro }}-ros-base
+    strategy:
+      fail-fast: false
+      matrix:
+        ros-distro: [jazzy]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install venv support
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-venv
+
+      - name: Build wheel
+        run: |
+          # The checkout belongs to another user than the container's root,
+          # and hatch-vcs needs git to read the version.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -m venv /tmp/build
+          /tmp/build/bin/pip install build
+          /tmp/build/bin/python -m build --wheel
+
+      - name: Run the test suite, including ROS integration tests
+        run: |
+          source /opt/ros/${{ matrix.ros-distro }}/setup.bash
+          # --system-site-packages keeps the apt-installed ROS Python packages importable.
+          python3 -m venv --system-site-packages /tmp/venv
+          /tmp/venv/bin/pip install dist/*.whl pytest-cov
+          /tmp/venv/bin/pytest --cov --cov-report=term
