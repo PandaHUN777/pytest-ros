@@ -13,10 +13,13 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Software Development :: Testing",
 ]
+# rclpy and ROS message packages (such as sensor_msgs) are not listed here.
+# They come from a sourced ROS 2 installation, not from PyPI.
 dependencies = [
     "pytest>=7.0.0",
-    "rclpy",
-    "pyyaml",
+    "psutil",
+    "numpy",
+    "opencv-python-headless",
 ]
 
 [build-system]
