@@ -1,28 +1,166 @@
 # pytest-ros
 
-A Pytest plugin to provide fixtures and utilities for testing of ROS 2 systems. 
+A pytest plugin for integration testing of ROS 2 systems.
 
-## Features
+## Compatibility
 
-- *Automated Lifecycle Management*: Automatically initialize and clean up launched programs with some additional safeguards against rogue processes, though not guaranteed
+- **Python:** 3.10 or newer, and it must be the interpreter your ROS 2 `rclpy` was built for.
+- **ROS:** ROS 2 distributions with Python 3.10+ `rclpy`, such as Humble (Python 3.10) and Jazzy (Python 3.12). No distribution is tested in CI yet.
+- **OS:** Linux. Process management uses POSIX process groups (`os.setsid`, `os.killpg`), so Windows is not supported.
 
-- *Fixtures*: Included fixtures for launching ROS processes such as launch files and for monitoring ROS topics
+## Dependencies
 
+Required:
+
+- `pytest>=7`, `pyyaml`: installed with the package.
+- `rclpy`: comes from your ROS 2 installation, not from PyPI.
+- `psutil`: imported by the process manager but not yet declared in `pyproject.toml`, so install it yourself.
+
+Development extra: `pip install pytest-ros[dev]` adds `hatch`, `black`, and `pytest-cov`.
 
 ## Installation
 
-To install `pytest-ros`:
+Source ROS, plus your workspace overlay if tests use your own packages:
 
+```bash
+source /opt/ros/<distro>/setup.bash
+source /path/to/ros_ws/install/setup.bash   # optional overlay
 ```
-pip install .
+
+Then install into the ROS Python, as is common for ROS packages from PyPI:
+
+```bash
+pip install --break-system-packages pytest-ros psutil
+pytest
 ```
 
-This plugin has an external undeclared dependency on ROS 2 `rclpy`. Make sure ROS 2 is installed and sourced.
+Or install into a virtual environment, keeping it separate from apt-installed packages. `--system-site-packages` keeps the ROS-installed `rclpy` importable:
 
-## Usage
+```bash
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install pytest-ros psutil
+pytest
+```
 
-### Running Tests
+Every pytest run must start from a shell with ROS sourced. The plugin loads automatically and its `ros_context` fixture is autouse.
 
-Execute tests normally with `pytest`.
+## Fixtures
+
+| Fixture | Scope | Provides | Teardown |
+| --- | --- | --- | --- |
+| `ros_context` | session, autouse | Calls `rclpy.init()` once per session | `rclpy.shutdown()` if still active |
+| `ros_process_manager` | function | `ROSProcessManager` with `run()` and `launch()` | `terminate_all()` |
+| `ros_monitor` | function | `EpisodeMonitor` whose node is already spinning in a background thread | `shutdown()` destroys the node |
+
+```python
+import rclpy
 
 
+def test_context_is_active(ros_context):
+    assert rclpy.ok()
+```
+
+## Processes
+
+`ros_process_manager.run(package, executable, arguments=None)` runs `ros2 run ...`. `ros_process_manager.launch(package, launch_file, arguments=None)` runs `ros2 launch ...`. Both return immediately with a `subprocess.Popen` handle. They do not wait for nodes to be ready, so use a monitor condition for that.
+
+```python
+proc = ros_process_manager.launch("my_bringup", "system.launch.py", ["use_sim_time:=false"])
+try:
+    ...  # test body
+finally:
+    ros_process_manager.stop_process(proc)
+```
+
+- Each command runs through a shell in its own process group. Pass only trusted arguments.
+- `stop_process()` sends `SIGKILL` to the whole process group. Nodes get no chance to shut down cleanly.
+- Fixture teardown calls `terminate_all()`. It kills every process group the manager started, plus any process whose environment carries the manager's `ROS_SESSION_ID`, which catches children that left the group. Processes that `psutil` cannot inspect are skipped.
+- Despite what the docstrings say, the returned handle is a plain `Popen` object, not a context manager that stops the process. `with proc:` waits for the process to exit, which for a ROS node means waiting forever. Use `try`/`finally` instead.
+
+## Monitor
+
+The monitor tracks named **conditions**. Each one is `None` (pending), `True`, or `False`. **Statuses** combine conditions with `trigger="ALL"` or `"ANY"`. A status can also be used as a condition of another status.
+
+- `register_topic_condition(name, topic, msg_type, value_check=None)`: the condition becomes `True` on any message, or takes the result of `value_check(msg)`. It is re-evaluated on every message.
+- `register_service_condition(name, service, srv_type, srv_req, value_check=None, period=1.0, start_on_status=None, timeout=None, timeout_is_fatal=False)`: a background thread calls the service every `period` seconds until `value_check(response)` passes, and then the condition becomes `True`. `srv_req` may be a request object or a callable that returns one. `start_on_status` delays polling until that status is true. If `timeout` passes first, the condition becomes `False`. With `timeout_is_fatal=True`, that also triggers the episode `timeout` status.
+- `register_status(name, conditions, trigger="ALL")`, `add_condition_to_status(status, condition)`, `get_status(name)`.
+
+Built-in statuses:
+
+- `timeout`: true once the episode timeout set by `set_timeout()` expires, or a fatal service timeout occurs.
+- `complete`: true when `timeout` is true. Add your own conditions to it to end a wait early, for example on success or on a failure condition.
+
+`wait_for_status(name)` polls until the status is true (returns `True`), or until `complete` becomes true or the timeout elapses (returns `False`). **Call `set_timeout(seconds)` before `wait_for_status()`.** The fixture creates the monitor without a timeout, and waiting without one raises `TypeError`. `set_timeout()` also restarts the episode clock. Once the episode timeout fires, the monitor stops processing callbacks, so use a new test (and a new monitor) for further checks.
+
+Service example, using the `demo_nodes_cpp` add-two-ints server:
+
+```python
+from example_interfaces.srv import AddTwoInts
+
+
+def test_add_two_ints(ros_process_manager, ros_monitor):
+    server = ros_process_manager.run("demo_nodes_cpp", "add_two_ints_server")
+    try:
+        ros_monitor.register_service_condition(
+            "sum_ok",
+            "/add_two_ints",
+            AddTwoInts,
+            AddTwoInts.Request(a=2, b=3),
+            value_check=lambda response: response.sum == 5,
+            timeout=10.0,
+        )
+        ros_monitor.register_status("success", ["sum_ok"])
+        ros_monitor.set_timeout(15.0)
+
+        assert ros_monitor.wait_for_status("success")
+    finally:
+        ros_process_manager.stop_process(server)
+```
+
+## End-to-end example
+
+This example needs the `demo_nodes_cpp` and `std_msgs` ROS packages. Save it as `test_talker.py` and run `pytest test_talker.py` from a ROS-sourced shell.
+
+```python
+from std_msgs.msg import String
+
+
+def test_demo_talker(ros_process_manager, ros_monitor):
+    talker = ros_process_manager.run("demo_nodes_cpp", "talker")
+    try:
+        ros_monitor.register_topic_condition(
+            "hello",
+            "/chatter",
+            String,
+            value_check=lambda msg: msg.data.startswith("Hello World"),
+        )
+        ros_monitor.register_status("success", ["hello"], trigger="ALL")
+        ros_monitor.add_condition_to_status("complete", "success")
+        ros_monitor.set_timeout(10.0)
+
+        assert ros_monitor.wait_for_status("success")
+    finally:
+        ros_process_manager.stop_process(talker)
+```
+
+## VideoRecorder
+
+`VideoRecorder` writes a `sensor_msgs/Image` topic to an MP4 file.
+
+Pass it a node that is already spinning, such as `ros_monitor.node`. The output directory must already exist.
+
+```python
+from pytest_ros.video_recorder import VideoRecorder
+
+
+def test_camera(ros_monitor, tmp_path):
+    recorder = VideoRecorder(ros_monitor.node, "/camera/image_raw", str(tmp_path / "camera.mp4"))
+    recorder.start()
+    try:
+        ...  # exercise the system and assert
+    finally:
+        recorder.stop()  # unsubscribes and closes the file
+```
+
+The file is created when the first frame arrives, so no file is created if no frame is received. `stop()` does not destroy the node.
