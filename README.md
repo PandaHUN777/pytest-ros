@@ -16,11 +16,6 @@ Required:
 - `rclpy`: comes from your ROS 2 installation, not from PyPI.
 - `psutil`: imported by the process manager but not yet declared in `pyproject.toml`, so install it yourself.
 
-Needed only for `VideoRecorder` (not declared as package dependencies):
-
-- `opencv-python` (`cv2`) and `numpy`
-- `sensor_msgs` from ROS
-
 Development extra: `pip install pytest-ros[dev]` adds `hatch`, `black`, and `pytest-cov`.
 
 ## Installation
@@ -125,7 +120,7 @@ def test_add_two_ints(ros_process_manager, ros_monitor):
 
 ## End-to-end example
 
-This example needs the `demo_nodes_cpp` and `std_msgs` ROS packages, which come with the `ros-<distro>-desktop` install. Save it as `test_talker.py` and run `pytest test_talker.py` from a ROS-sourced shell.
+This example needs the `demo_nodes_cpp` and `std_msgs` ROS packages. Save it as `test_talker.py` and run `pytest test_talker.py` from a ROS-sourced shell.
 
 ```python
 from std_msgs.msg import String
@@ -151,13 +146,9 @@ def test_demo_talker(ros_process_manager, ros_monitor):
 
 ## VideoRecorder
 
-`VideoRecorder` writes a `sensor_msgs/Image` topic to an MP4 file (`mp4v` codec, 12 fps by default). It supports the `rgb8`, `bgr8`, `mono8`, `rgba8`, `mono16`, and `16UC1` encodings. Install the extra packages first:
+`VideoRecorder` writes a `sensor_msgs/Image` topic to an MP4 file.
 
-```bash
-pip install opencv-python numpy
-```
-
-Pass it a node that is already spinning, such as `ros_monitor.node`. Under pytest, don't pass a node name string: that makes the recorder call `rclpy.init()` again, which fails because `ros_context` already initialized ROS. The output directory must already exist.
+Pass it a node that is already spinning, such as `ros_monitor.node`. The output directory must already exist.
 
 ```python
 from pytest_ros.video_recorder import VideoRecorder
