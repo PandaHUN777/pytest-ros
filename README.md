@@ -25,15 +25,15 @@ Development extra: `pip install pytest-ros[dev]` adds `hatch`, `black`, and `pyt
 
 ## Installation
 
-Source ROS (and your workspace overlay, if tests use your own packages), then create a uv environment on the ROS Python with access to system site-packages so that `rclpy` is importable:
+Source ROS (and your workspace overlay, if tests use your own packages), then create a virtual environment with access to system site-packages so that the ROS-installed `rclpy` is importable:
 
 ```bash
 source /opt/ros/<distro>/setup.bash
 source /path/to/ros_ws/install/setup.bash   # optional overlay
 
-uv venv --python /usr/bin/python3 --system-site-packages
+python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
-uv pip install pytest-ros psutil
+pip install pytest-ros psutil
 pytest
 ```
 
@@ -143,7 +143,7 @@ def test_demo_talker(ros_process_manager, ros_monitor):
 `VideoRecorder` writes a `sensor_msgs/Image` topic to an MP4 file (`mp4v` codec, 12 fps by default). It supports the `rgb8`, `bgr8`, `mono8`, `rgba8`, `mono16`, and `16UC1` encodings. Install the extra packages first:
 
 ```bash
-uv pip install opencv-python numpy
+pip install opencv-python numpy
 ```
 
 Pass it a node that is already spinning, such as `ros_monitor.node`. Under pytest, don't pass a node name string: that makes the recorder call `rclpy.init()` again, which fails because `ros_context` already initialized ROS. The output directory must already exist.
