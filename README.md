@@ -10,12 +10,6 @@ A pytest plugin for integration testing of ROS 2 systems.
 
 ## Dependencies
 
-Installed from PyPI with the package:
-
-- `pytest>=7`
-- `psutil`: process cleanup in `ros_process_manager`.
-- `numpy` and `opencv-python-headless`: frame decoding and MP4 writing in `VideoRecorder`.
-
 Provided by your ROS 2 installation, not by PyPI:
 
 - `rclpy`: used by the fixtures and the monitor.
