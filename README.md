@@ -25,12 +25,23 @@ Development extra: `pip install pytest-ros[dev]` adds `hatch`, `black`, and `pyt
 
 ## Installation
 
-Source ROS (and your workspace overlay, if tests use your own packages), then create a virtual environment with access to system site-packages so that the ROS-installed `rclpy` is importable:
+Source ROS, plus your workspace overlay if tests use your own packages:
 
 ```bash
 source /opt/ros/<distro>/setup.bash
 source /path/to/ros_ws/install/setup.bash   # optional overlay
+```
 
+Then install into the ROS Python, as is common for ROS packages from PyPI:
+
+```bash
+pip install --break-system-packages pytest-ros psutil
+pytest
+```
+
+Or install into a virtual environment, keeping it separate from apt-installed packages. `--system-site-packages` keeps the ROS-installed `rclpy` importable:
+
+```bash
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 pip install pytest-ros psutil
