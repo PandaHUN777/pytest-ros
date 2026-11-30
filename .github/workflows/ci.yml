@@ -39,9 +39,14 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" check
 
       - name: Import the package and load the pytest plugin
-        # Run outside the checkout so the installed wheel is imported, not src/.
-        working-directory: ${{ runner.temp }}
         run: |
+          # Run from an empty directory: outside the checkout, so the installed
+          # wheel is imported instead of src/, and with nothing for pytest to
+          # collect. RUNNER_TEMP itself is not empty; it can hold a Python
+          # install whose standard-library test suite pytest would collect.
+          workdir="$(mktemp -d)"
+          cd "$workdir"
+
           "$RUNNER_TEMP/venv/bin/python" - <<'EOF'
           from importlib.metadata import entry_points
 
@@ -54,4 +59,9 @@ jobs:
           ep.load()
           print("pytest_ros", pytest_ros.__file__)
           EOF
-          "$RUNNER_TEMP/venv/bin/pytest" --fixtures | grep -E "ros_context|ros_process_manager|ros_monitor"
+
+          "$RUNNER_TEMP/venv/bin/pytest" -p no:cacheprovider --fixtures > fixtures.txt
+          cat fixtures.txt
+          for fixture in ros_context ros_process_manager ros_monitor; do
+            grep -q "^$fixture\b" fixtures.txt || { echo "::error::fixture $fixture is not registered"; exit 1; }
+          done
