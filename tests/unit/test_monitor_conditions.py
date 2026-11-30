@@ -138,8 +138,10 @@ def test_service_condition_starts_on_status(monitor):
 def test_service_timeout_fails_condition(monitor):
     register_service(monitor, ServiceBehavior(available=False), timeout=0.2)
     assert monitor.get_condition("svc_ok_timeout") is False
-    assert wait_until(lambda: monitor.get_condition("svc_ok") is False)
-    assert monitor.get_condition("svc_ok_timeout") is True
+    # The worker sets svc_ok to False and then svc_ok_timeout to True, so wait
+    # for the later update before checking both.
+    assert wait_until(lambda: monitor.get_condition("svc_ok_timeout") is True)
+    assert monitor.get_condition("svc_ok") is False
     assert monitor.get_status("timeout") is False
 
 

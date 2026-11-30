@@ -109,4 +109,6 @@ jobs:
           # --system-site-packages keeps the apt-installed ROS Python packages importable.
           python3 -m venv --system-site-packages /tmp/venv
           /tmp/venv/bin/pip install dist/*.whl pytest-cov
-          /tmp/venv/bin/pytest --cov --cov-report=term
+          # The image ships pytest through apt, so pip may not install a
+          # pytest script into the venv. Run it as a module instead.
+          /tmp/venv/bin/python -m pytest --cov --cov-report=term
