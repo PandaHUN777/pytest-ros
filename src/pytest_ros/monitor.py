@@ -62,8 +62,13 @@ class EpisodeMonitor:
         self.register_status(status_name='timeout', conditions=['episode_timeout'], trigger='ANY') # Evaluates to True if any timeouts occur
         self.register_status(status_name='complete', conditions=['timeout'], trigger='ANY') # A special status that can be triggered by any condition or externally to indicate episode completion
         
-    def set_timeout(self, timeout: float):
-        """Sets a new timeout for the episode. If the timeout is breached, the 'timeout' status will be triggered."""
+    def set_timeout(self, timeout: float | None):
+        """Sets a new episode timeout in seconds, or None for no timeout.
+
+        The episode clock starts when the monitor is created and restarts on
+        every call to this method. When the clock passes the timeout, the
+        'episode_timeout' condition is set and the 'timeout' status becomes True.
+        """
         self._start_time = time.time()  # Reset start time whenever timeout is set
         self._timeout = timeout
         self._logger.info(f"Episode timeout set to {timeout} seconds from time {self._start_time}.")
@@ -228,21 +233,22 @@ class EpisodeMonitor:
     def wait_for_status(self, status_name: str, poll_interval: float = 0.1) -> bool:
         """
         Blocks synchronously until the status becomes True, 'complete' triggers,
-        or the configured timeout duration is exceeded.
-        
+        or the episode timeout is exceeded.
+
+        The timeout is measured on the episode clock (see ``set_timeout()``),
+        not from the start of this call. With no timeout configured, this
+        waits until the status or 'complete' becomes True.
+
         Returns:
             bool: True if the status was successfully reached, False otherwise.
         """
-        start_time = time.time()
-        
         while not self.get_status(status_name):
             # 1. Check if an external mechanism or internal logic set 'complete'
             if self.get_status("complete"):
                 break
-                
-            # 2. Check if the time elapsed exceeds our timeout limit
-            if (time.time() - start_time) > self._timeout:
-                self._statuses["timeout"] = True
+
+            # 2. Check the episode timeout; this sets 'episode_timeout'
+            if self._check_episode_timeout():
                 return False
                 
             # 3. Yield thread execution to allow rclpy executor thread 
@@ -251,6 +257,22 @@ class EpisodeMonitor:
             
         # Double check we didn't exit the loop due to a break condition failure
         return self.get_status(status_name)
+
+    def _timeout_remaining(self):
+        """Seconds left on the episode clock, or None if no timeout is set."""
+        if self._timeout is None:
+            return None
+        return self._start_time + self._timeout - time.time()
+
+    def _check_episode_timeout(self):
+        """Sets 'episode_timeout' once the timeout has passed. Returns True if it has."""
+        remaining = self._timeout_remaining()
+        if remaining is None or remaining > 0:
+            return False
+        if not self._conditions['episode_timeout']['value']:
+            self.node.get_logger().error(f"Episode timeout of {self._timeout}s exceeded.")
+            self._update_condition('episode_timeout', True)
+        return True
 
     def _update_condition(self, condition_name, value):
         """
@@ -373,14 +395,12 @@ class EpisodeMonitor:
         while rclpy.ok() and not self._stop_event.is_set():
             wait = self.SPIN_TIMEOUT_SEC
 
-            # Check for episode timeout
-            if self._timeout is not None:
-                remaining = self._start_time + self._timeout - time.time()
-                if remaining <= 0:
-                    self.node.get_logger().error(f"Episode timeout of {self._timeout}s exceeded.")
-                    self._update_condition('episode_timeout', True)
-                    break
-                wait = min(wait, remaining)
+            # Check for episode timeout. The executor keeps spinning after a
+            # timeout so callbacks still update conditions.
+            if not self._check_episode_timeout():
+                remaining = self._timeout_remaining()
+                if remaining is not None:
+                    wait = min(wait, remaining)
 
             # Process pending callbacks on the internal node, blocking briefly when idle
             self._executor.spin_once(timeout_sec=wait)

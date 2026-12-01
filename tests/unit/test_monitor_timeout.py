@@ -10,7 +10,6 @@ from support.fake_ros import wait_until
 
 SPIN_TIMEOUT = EpisodeMonitor.SPIN_TIMEOUT_SEC
 
-ISSUE_3 = "#3: wait_for_status() timeout handling; https://github.com/seantfish/pytest-ros/issues/3"
 
 
 def set_later(monitor, condition, value, delay):
@@ -144,20 +143,17 @@ def test_episode_timeout_fires_within_documented_tolerance(make_monitor):
     assert timeout <= elapsed < timeout + SPIN_TIMEOUT + 0.2, elapsed
 
 
-# Open defects from issue #3.
+# Timeout handling in wait_for_status() (issue #3).
 
-@pytest.mark.xfail(reason=ISSUE_3, raises=TypeError, strict=True)
 def test_wait_without_timeout_does_not_raise(monitor):
     # The ros_monitor fixture creates monitors with timeout=None.
     set_later(monitor, "goal", True, 0.2)
     assert monitor.wait_for_status("success", poll_interval=0.02) is True
 
 
-@pytest.mark.xfail(reason=ISSUE_3, strict=True)
 def test_wait_timeout_keeps_timeout_status_valid(monitor, fake_rclpy):
     # A slow callback holds the executor thread, so wait_for_status() reaches
     # its own timeout branch before the executor notices the episode timeout.
-    # That branch replaces the "timeout" status definition with True.
     fake_rclpy.executors[-1].spin_delay = 2.0
     time.sleep(0.05)
     monitor.set_timeout(0.2)
@@ -167,3 +163,35 @@ def test_wait_timeout_keeps_timeout_status_valid(monitor, fake_rclpy):
     assert monitor.get_condition("episode_timeout") is True
 
 
+
+
+def test_wait_with_timeout_cleared_does_not_time_out(make_monitor):
+    monitor = make_monitor(timeout=0.1)
+    monitor.register_condition("goal")
+    monitor.register_status("success", ["goal"])
+    monitor.set_timeout(None)
+    set_later(monitor, "goal", True, 0.3)
+    assert monitor.wait_for_status("success", poll_interval=0.02) is True
+    assert monitor.get_status("timeout") is False
+
+
+def test_wait_timeout_is_measured_on_the_episode_clock(monitor):
+    # The deadline comes from set_timeout(), not from the start of the wait.
+    monitor.set_timeout(0.4)
+    time.sleep(0.3)
+    started = time.monotonic()
+    assert monitor.wait_for_status("success", poll_interval=0.02) is False
+    assert time.monotonic() - started < 0.3
+
+
+def test_status_evaluation_works_after_timeout(monitor):
+    monitor.set_timeout(0.1)
+    assert monitor.wait_for_status("success", poll_interval=0.02) is False
+    assert monitor.get_status("timeout") is True
+    assert monitor.get_status("success") is False
+    # A second wait returns at once instead of raising.
+    assert monitor.wait_for_status("timeout") is True
+    assert monitor.wait_for_status("success") is False
+    # Conditions still update and statuses still resolve.
+    monitor._update_condition("goal", True)
+    assert monitor.get_status("success") is True
