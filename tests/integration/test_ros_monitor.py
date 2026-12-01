@@ -57,10 +57,7 @@ def test_topic_condition_with_failing_check_times_out(ros_monitor, helper_node):
     ros_monitor.set_timeout(2.0)
     assert ros_monitor.wait_for_status("success") is False
     assert ros_monitor.get_condition("hello") is False
-    # Not asserting get_status("timeout") here: wait_for_status() and the
-    # executor thread race to detect the timeout, and when wait_for_status()
-    # wins it replaces the "timeout" status with a bool (issue #3, reproduced
-    # deterministically in tests/unit/test_monitor_timeout.py).
+    assert ros_monitor.get_status("timeout") is True
 
 
 def test_service_condition(ros_monitor, helper_node):
