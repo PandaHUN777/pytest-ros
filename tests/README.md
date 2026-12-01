@@ -29,8 +29,6 @@ pytest -m ros           # integration tests only
 pytest -m "not ros"     # unit tests only
 ```
 
-The suite disables the installed plugin with `-p no:pytest_ros` (set in `pyproject.toml`), because its autouse `ros_context` fixture breaks every test when `rclpy` is missing (issue #6). `tests/conftest.py` registers the plugin again when `rclpy` is available.
-
 ## Known defects
 
 Tests marked `xfail` reproduce open issues. Each reason names the issue. `xfail_strict` is enabled, so a test that starts passing after a fix fails as `XPASS(strict)`, and its marker must then be removed. To see how each one currently fails, run `pytest --runxfail`.
@@ -39,7 +37,6 @@ Tests marked `xfail` reproduce open issues. Each reason names the issue. `xfail_
 | --- | --- | --- |
 | #2 | Cleanup sends `SIGKILL` at once and never reaps | `unit/test_process_cleanup.py` |
 | #4 | Status definitions are not validated | `unit/test_monitor_status.py` |
-| #6 | Plugin assumes `rclpy`, owns every context | `unit/test_plugin.py` |
 | #8 | Image decoder ignores `step` and `is_bigendian` | `unit/test_video_decode.py` |
 | #9 | Recorder resource ownership | `unit/test_video_recorder.py` |
 | none yet | `video_recorder` cannot be imported without ROS | `unit/test_plugin.py` |
