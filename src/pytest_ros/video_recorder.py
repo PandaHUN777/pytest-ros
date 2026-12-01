@@ -83,26 +83,38 @@ class VideoRecorder:
     def _decode(msg: Image) -> np.ndarray:
         """Return a BGR uint8 ndarray from a sensor_msgs/Image."""
         enc = msg.encoding.lower()
-        data = np.frombuffer(msg.data, dtype=np.uint8)
-
-        if enc in ("rgb8", "bgr8", "mono8"):
-            channels = 1 if enc == "mono8" else 3
-            frame = data.reshape((msg.height, msg.width, channels))
-            if enc == "rgb8":
-                frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-            elif enc == "mono8":
-                frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        if enc in ("rgb8", "bgr8"):
+            bytes_per_pixel = 3
         elif enc == "rgba8":
-            frame = data.reshape((msg.height, msg.width, 4))
-            frame = cv2.cvtColor(frame, cv2.COLOR_RGBA2BGR)
+            bytes_per_pixel = 4
+        elif enc == "mono8":
+            bytes_per_pixel = 1
         elif enc in ("16uc1", "mono16"):
-            data16 = np.frombuffer(msg.data, dtype=np.uint16).reshape(
-                (msg.height, msg.width)
-            )
-            frame = cv2.cvtColor(
-                (data16 >> 8).astype(np.uint8), cv2.COLOR_GRAY2BGR
-            )
+            bytes_per_pixel = 2
         else:
             raise ValueError(f"Unsupported encoding: {msg.encoding}")
 
+        height, width, step = msg.height, msg.width, msg.step
+        if height <= 0 or width <= 0:
+            raise ValueError(f"Image dimensions must be positive: {width}x{height}")
+        row_bytes = width * bytes_per_pixel
+        if step < row_bytes:
+            raise ValueError(f"Image step {step} is smaller than the pixel row ({row_bytes} bytes)")
+        data = np.frombuffer(msg.data, dtype=np.uint8)
+        expected_size = height * step
+        if data.size != expected_size:
+            raise ValueError(f"Image buffer size is {data.size} bytes, expected {expected_size}")
+
+        rows = data.reshape(height, step)[:, :row_bytes]
+        if enc in ("16uc1", "mono16"):
+            dtype = ">u2" if msg.is_bigendian else "<u2"
+            gray = rows.view(dtype).reshape(height, width)
+            return cv2.cvtColor((gray >> 8).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+        frame = rows.reshape(height, width, bytes_per_pixel)
+        if enc == "rgb8":
+            return cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+        if enc == "rgba8":
+            return cv2.cvtColor(frame, cv2.COLOR_RGBA2BGR)
+        if enc == "mono8":
+            return cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
         return frame

@@ -13,8 +13,6 @@ from support.fake_ros import import_video_recorder
 
 VideoRecorder = import_video_recorder().VideoRecorder
 
-ISSUE_8 = "#8: decoder ignores step and is_bigendian; https://github.com/seantfish/pytest-ros/issues/8"
-
 HEIGHT, WIDTH = 2, 3
 
 
@@ -86,9 +84,6 @@ def test_unsupported_encoding_raises(encoding):
         VideoRecorder._decode(msg)
 
 
-# Open defects from issue #8.
-
-@pytest.mark.xfail(reason=ISSUE_8, strict=True)
 @pytest.mark.parametrize("encoding, pixel, channels, dtype, expected_bgr", [
     ("rgb8", (10, 20, 30), 3, np.uint8, (30, 20, 10)),
     ("mono8", 77, None, np.uint8, (77, 77, 77)),
@@ -96,14 +91,43 @@ def test_unsupported_encoding_raises(encoding):
 ])
 def test_padded_rows(encoding, pixel, channels, dtype, expected_bgr):
     pixels = solid(pixel, channels, dtype)
-    msg = image(encoding, pixels, step=pixels[0].nbytes + 4)
+    msg = image(encoding, pixels, step=pixels[0].nbytes + 3)
     assert_bgr(VideoRecorder._decode(msg), expected_bgr)
 
 
-@pytest.mark.xfail(reason=ISSUE_8, strict=True)
 @pytest.mark.parametrize("encoding", ["mono16", "16UC1"])
 def test_big_endian_16_bit_matches_little_endian(encoding):
     pixels = solid(0x12FF, dtype=np.dtype("<u2"))
     little = VideoRecorder._decode(image(encoding, pixels, is_bigendian=0))
     big = VideoRecorder._decode(image(encoding, pixels, is_bigendian=1))
     assert (big == little).all()
+
+
+@pytest.mark.parametrize("is_bigendian", [0, 1])
+def test_padded_16_bit_rows_keep_pixel_positions(is_bigendian):
+    pixels = np.array([[0x12FF, 0x3401, 0x5602], [0x7803, 0x9A04, 0xBC05]], dtype="<u2")
+    msg = image("16UC1", pixels, step=pixels[0].nbytes + 1, is_bigendian=is_bigendian)
+    expected = np.repeat((pixels >> 8).astype(np.uint8)[..., None], 3, axis=2)
+    np.testing.assert_array_equal(VideoRecorder._decode(msg), expected)
+
+
+@pytest.mark.parametrize("length_delta", [-1, 1])
+def test_buffer_size_must_match_height_times_step(length_delta):
+    msg = image("mono8", solid(77), step=WIDTH + 2)
+    msg.data = msg.data[:-1] if length_delta < 0 else msg.data + b"\x00"
+    with pytest.raises(ValueError, match="buffer size"):
+        VideoRecorder._decode(msg)
+
+
+def test_step_must_fit_one_pixel_row():
+    msg = image("bgr8", solid((1, 2, 3), channels=3))
+    msg.step -= 1
+    with pytest.raises(ValueError, match="step.*row"):
+        VideoRecorder._decode(msg)
+
+
+def test_dimensions_must_be_positive():
+    msg = image("mono8", solid(77))
+    msg.width = 0
+    with pytest.raises(ValueError, match="dimensions"):
+        VideoRecorder._decode(msg)
