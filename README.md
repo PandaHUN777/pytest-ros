@@ -1,11 +1,17 @@
 # pytest-ros
 
+[![CI](https://github.com/seantfish/pytest-ros/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seantfish/pytest-ros/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/pytest-ros)](https://pypi.org/project/pytest-ros/)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fseantfish%2Fpytest-ros%2Fmain%2Fpyproject.toml)](https://github.com/seantfish/pytest-ros/blob/main/pyproject.toml)
+[![ROS 2](https://img.shields.io/badge/ROS%202%20CI-Jazzy-22314E)](https://docs.ros.org/en/jazzy/)
+[![License](https://img.shields.io/pypi/l/pytest-ros)](https://pypi.org/project/pytest-ros/)
+
 A pytest plugin for integration testing of ROS 2 systems.
 
 ## Compatibility
 
 - **Python:** 3.10 or newer, and it must be the interpreter your ROS 2 `rclpy` was built for.
-- **ROS:** ROS 2 distributions with Python 3.10+ `rclpy`, such as Humble (Python 3.10) and Jazzy (Python 3.12). No distribution is tested in CI yet.
+- **ROS:** ROS 2 distributions with Python 3.10+ `rclpy`, such as Humble (Python 3.10) and Jazzy (Python 3.12). CI tests Jazzy.
 - **OS:** Linux. Process management uses POSIX process groups (`os.setsid`, `os.killpg`), so Windows is not supported.
 
 ## Dependencies
@@ -172,3 +178,7 @@ def test_camera(ros_monitor, tmp_path):
 ```
 
 The file is created when the first frame arrives, so no file is created if no frame is received. `stop()` does not destroy the node.
+
+## Development
+
+See [`tests/README.md`](tests/README.md) for running the test suite, the ROS integration tests, and coverage.
