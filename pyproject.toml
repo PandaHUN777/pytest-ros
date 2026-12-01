@@ -32,6 +32,7 @@ dev = [
     "hatch",
     "black",
     "pytest-cov",
+    "coverage>=7.10",
 ]
 
 [project.entry-points."pytest11"]

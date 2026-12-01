@@ -70,7 +70,8 @@ jobs:
         run: |
           # tests/ imports pytest_ros from the wheel: src/ is never on sys.path.
           # Without ROS, tests marked `ros` are skipped.
-          "$RUNNER_TEMP/venv/bin/pip" install pytest-cov
+          # coverage 7.10 added the `patch = ["subprocess"]` setting used in pyproject.toml.
+          "$RUNNER_TEMP/venv/bin/pip" install pytest-cov "coverage>=7.10"
           "$RUNNER_TEMP/venv/bin/pytest" --cov --cov-report=term
 
   ros-integration:
@@ -108,7 +109,10 @@ jobs:
           source /opt/ros/${{ matrix.ros-distro }}/setup.bash
           # --system-site-packages keeps the apt-installed ROS Python packages importable.
           python3 -m venv --system-site-packages /tmp/venv
-          /tmp/venv/bin/pip install dist/*.whl pytest-cov
-          # The image ships pytest through apt, so pip may not install a
-          # pytest script into the venv. Run it as a module instead.
+          # The image ships an older pytest through apt, which the venv can see.
+          # Install pytest into the venv itself so the version under test comes
+          # from PyPI, as it does for users, instead of from the image.
+          /tmp/venv/bin/pip install --ignore-installed pytest
+          /tmp/venv/bin/pip install dist/*.whl pytest-cov "coverage>=7.10"
+          /tmp/venv/bin/python -m pytest --version
           /tmp/venv/bin/python -m pytest --cov --cov-report=term

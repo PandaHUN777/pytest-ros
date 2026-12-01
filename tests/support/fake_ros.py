@@ -169,6 +169,8 @@ class FakeExecutor:
     ``spin_delay`` makes each spin take at least that long, which simulates a
     slow callback holding the executor thread. Every spin sleeps at least 1 ms
     so a zero-timeout loop does not hog a CPU while the suite runs.
+    ``shutdown()`` ends a spin in progress, so a long ``spin_delay`` does not
+    keep the monitor thread alive past test teardown.
     """
 
     def __init__(self):
@@ -176,7 +178,11 @@ class FakeExecutor:
         self.spin_delay = 0.0
         self.spin_count = 0
         self.spin_timeouts = set()
-        self.is_shutdown = False
+        self._shutdown = threading.Event()
+
+    @property
+    def is_shutdown(self):
+        return self._shutdown.is_set()
 
     def add_node(self, node):
         self.nodes.append(node)
@@ -184,10 +190,10 @@ class FakeExecutor:
     def spin_once(self, timeout_sec=None):
         self.spin_count += 1
         self.spin_timeouts.add(timeout_sec)
-        time.sleep(max(timeout_sec or 0.0, self.spin_delay, 0.001))
+        self._shutdown.wait(max(timeout_sec or 0.0, self.spin_delay, 0.001))
 
     def shutdown(self, timeout_sec=None):
-        self.is_shutdown = True
+        self._shutdown.set()
         return True
 
 

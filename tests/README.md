@@ -13,7 +13,7 @@ Without ROS:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e . pytest-cov
+pip install -e . pytest-cov "coverage>=7.10"
 pytest --cov
 ```
 
@@ -23,7 +23,7 @@ With ROS, from a shell where ROS is sourced:
 source /opt/ros/<distro>/setup.bash
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
-pip install -e . pytest-cov
+pip install -e . pytest-cov "coverage>=7.10"
 pytest --cov            # everything
 pytest -m ros           # integration tests only
 pytest -m "not ros"     # unit tests only

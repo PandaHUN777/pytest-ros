@@ -1,7 +1,10 @@
 """Metadata of the installed distribution. In CI this runs against the built wheel."""
 
+import json
 from importlib.metadata import distribution, entry_points
+from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 
 import pytest_ros
@@ -30,7 +33,13 @@ def test_runtime_dependencies_are_declared():
 
 
 def test_imported_package_is_the_installed_distribution():
-    files = distribution("pytest-ros").files or []
-    # An editable install lists a .pth file instead of the package sources.
-    assert any(f.name == "plugin.py" or f.suffix == ".pth" for f in files)
-    assert pytest_ros.__file__
+    dist = distribution("pytest-ros")
+    direct_url = json.loads(dist.read_text("direct_url.json") or "{}")
+    if direct_url.get("dir_info", {}).get("editable"):
+        pytest.skip("editable install: pytest_ros is imported from the source tree")
+    installed = {
+        Path(dist.locate_file(f)).resolve()
+        for f in dist.files or []
+        if f.name == "__init__.py" and f.parent.name == "pytest_ros"
+    }
+    assert Path(pytest_ros.__file__).resolve() in installed

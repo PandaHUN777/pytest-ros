@@ -74,10 +74,13 @@ def test_constructor_timeout_triggers_episode_timeout(make_monitor):
 
 
 def test_set_timeout_restarts_the_episode_clock(make_monitor):
-    monitor = make_monitor(timeout=0.5)
-    time.sleep(0.3)
+    # The first sleep stays well under the original timeout so a slow runner
+    # cannot trip it; the total sleep exceeds it, so a clock that was not
+    # restarted would report a timeout.
+    monitor = make_monitor(timeout=1.0)
+    time.sleep(0.2)
     monitor.set_timeout(10.0)
-    time.sleep(0.5)
+    time.sleep(1.0)
     assert monitor.get_status("timeout") is False
 
 
