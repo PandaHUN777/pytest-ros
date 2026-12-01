@@ -1,3 +1,4 @@
+import shlex
 import signal
 import subprocess
 import uuid
@@ -16,16 +17,22 @@ class MultiProcessManager:
         self.processes = []
 
     def runner(self, cmd):
+        """Start ``cmd`` (a sequence of arguments) without a shell, in its own process group."""
+        if isinstance(cmd, (str, bytes)):
+            raise TypeError("cmd must be a sequence of arguments, not a string")
+        cmd = [os.fspath(arg) for arg in cmd]
+
         # Inject the tag into the environment
         env = os.environ.copy()
         env[self.tag] = self.session_id
-        
-        # Start the process group
+
+        # start_new_session calls setsid() in the child, so the process
+        # leads its own process group and stop_process can kill the group.
         proc = subprocess.Popen(
-            cmd, 
-            env=env, 
-            preexec_fn=os.setsid,
-            shell=True
+            cmd,
+            env=env,
+            start_new_session=True,
+            shell=False,
         )
         
         self.processes.append(proc)
@@ -85,9 +92,7 @@ class ROSProcessManager(MultiProcessManager):
         if arguments:
             cmd.extend(arguments)
 
-        cmd = ' '.join(cmd)  # Join the command list into a single string for better logging
-
-        print(f"Launching ROS with command: {cmd}")  # Debug statement to verify the command being launched
+        print(f"Launching ROS with command: {shlex.join(cmd)}")
         
         # This uses the 'runner' context manager from the base class
         return self.runner(cmd)

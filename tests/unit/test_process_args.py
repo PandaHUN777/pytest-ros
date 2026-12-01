@@ -1,8 +1,4 @@
-"""Command construction and shell safety for ROSProcessManager (issue #1).
-
-Tests marked ``xfail`` reproduce open defects. They are strict, so they start
-failing (XPASS) once the defect is fixed, and the marker must then be removed.
-"""
+"""Command construction and shell safety for ROSProcessManager (issue #1)."""
 
 import os
 
@@ -10,8 +6,6 @@ import pytest
 
 from pytest_ros import process as process_module
 from pytest_ros.process import ROSProcessManager
-
-ISSUE_1 = "#1: commands run through a shell; https://github.com/seantfish/pytest-ros/issues/1"
 
 
 @pytest.fixture
@@ -72,23 +66,18 @@ def test_each_manager_has_its_own_session_id():
     assert ROSProcessManager().session_id != ROSProcessManager().session_id
 
 
-# Open defects from issue #1.
+# Regression tests for issue #1.
 
-@pytest.mark.xfail(reason=ISSUE_1, strict=True)
 def test_run_passes_package_executable_and_arguments(manager, fake_ros2):
-    # With shell=True and a list, only "ros2" reaches the shell command; the rest
-    # become positional parameters of the shell, so ros2 receives no arguments.
     manager.run("my_pkg", "my_node", ["--ros-args", "-p", "rate:=10"])
     assert fake_ros2.calls() == [["run", "my_pkg", "my_node", "--ros-args", "-p", "rate:=10"]]
 
 
-@pytest.mark.xfail(reason=ISSUE_1, strict=True)
 def test_launch_keeps_argument_with_spaces_as_one_argument(manager, fake_ros2):
     manager.launch("my_pkg", "demo.launch.py", ["greeting:=hello world"])
     assert fake_ros2.calls() == [["launch", "my_pkg", "demo.launch.py", "greeting:=hello world"]]
 
 
-@pytest.mark.xfail(reason=ISSUE_1, strict=True)
 @pytest.mark.parametrize("payload", [
     "x:=1; echo injected > {marker}",
     "x:=$(echo injected > {marker})",
@@ -104,7 +93,6 @@ def test_launch_passes_shell_metacharacters_literally(manager, fake_ros2, tmp_pa
     assert calls == [["launch", "my_pkg", "demo.launch.py", argument]]
 
 
-@pytest.mark.xfail(reason=ISSUE_1, strict=True)
 def test_launch_calls_popen_with_argument_list_and_no_shell(manager, recorded_popen):
     manager.launch("my_pkg", "demo.launch.py", ["a:=1", "b:=two words"])
     (call,) = recorded_popen
@@ -112,7 +100,6 @@ def test_launch_calls_popen_with_argument_list_and_no_shell(manager, recorded_po
     assert not call.kwargs.get("shell")
 
 
-@pytest.mark.xfail(reason=ISSUE_1, strict=True)
 def test_run_calls_popen_without_shell(manager, recorded_popen):
     manager.run("my_pkg", "my_node", ["--ros-args", "-r", "__ns:=/robot"])
     (call,) = recorded_popen
