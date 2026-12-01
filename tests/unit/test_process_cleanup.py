@@ -5,13 +5,15 @@ Processes are started through ``launch()`` with the fake ``ros2`` from
 and signals without ROS. They need a POSIX system.
 """
 
+import signal
+import time
+
 import pytest
 import psutil
 
 from pytest_ros.process import ROSProcessManager
 from support.fake_ros import wait_until
 
-ISSUE_2 = "#2: cleanup sends SIGKILL at once and never reaps; https://github.com/seantfish/pytest-ros/issues/2"
 
 # Upper bound for stop_process() to finish, including any grace period a fix adds.
 CLEANUP_DEADLINE = 15.0
@@ -93,9 +95,8 @@ def test_terminate_all_twice_is_safe(manager, fake_ros2, reap_leftovers):
     manager.terminate_all()
 
 
-# Open defects from issue #2.
+# Graceful shutdown and reaping (issue #2).
 
-@pytest.mark.xfail(reason=ISSUE_2, strict=True)
 def test_stop_process_sends_sigterm_first(manager, fake_ros2, reap_leftovers):
     proc, info = start(manager, fake_ros2, reap_leftovers, "trap-term")
     manager.stop_process(proc)
@@ -103,7 +104,6 @@ def test_stop_process_sends_sigterm_first(manager, fake_ros2, reap_leftovers):
     assert fake_ros2.signal_events() == ["term"]
 
 
-@pytest.mark.xfail(reason=ISSUE_2, strict=True)
 def test_stop_process_escalates_when_sigterm_is_ignored(manager, fake_ros2, reap_leftovers):
     proc, info = start(manager, fake_ros2, reap_leftovers, "ignore-term")
     manager.stop_process(proc)
@@ -111,7 +111,6 @@ def test_stop_process_escalates_when_sigterm_is_ignored(manager, fake_ros2, reap
     assert "term" in fake_ros2.signal_events()
 
 
-@pytest.mark.xfail(reason=ISSUE_2, strict=True)
 def test_stop_process_reaps_the_direct_child(manager, fake_ros2, reap_leftovers):
     proc, _ = start(manager, fake_ros2, reap_leftovers, "sleep")
     manager.stop_process(proc)
@@ -119,9 +118,82 @@ def test_stop_process_reaps_the_direct_child(manager, fake_ros2, reap_leftovers)
     assert proc.returncode is not None
 
 
-@pytest.mark.xfail(reason=ISSUE_2, strict=True)
 def test_terminate_all_reaps_and_forgets_processes(manager, fake_ros2, reap_leftovers):
     proc, _ = start(manager, fake_ros2, reap_leftovers, "sleep")
     manager.terminate_all()
+    assert proc.returncode is not None
+    assert manager.processes == []
+
+
+def test_stop_process_escalates_within_the_grace_period(fake_ros2, reap_leftovers):
+    manager = ROSProcessManager(grace_period=0.5)
+    try:
+        proc, _ = start(manager, fake_ros2, reap_leftovers, "ignore-term")
+        began = time.monotonic()
+        manager.stop_process(proc)
+        assert time.monotonic() - began < 0.5 + 3.0
+        assert proc.returncode == -signal.SIGKILL
+    finally:
+        manager.terminate_all()
+
+
+def test_graceful_exit_returns_before_the_grace_period(manager, fake_ros2, reap_leftovers):
+    proc, _ = start(manager, fake_ros2, reap_leftovers, "trap-term")
+    began = time.monotonic()
+    manager.stop_process(proc)
+    assert time.monotonic() - began < manager.grace_period
+    assert proc.returncode == 0
+
+
+def test_terminate_all_sends_sigterm_first(manager, fake_ros2, reap_leftovers):
+    proc, _ = start(manager, fake_ros2, reap_leftovers, "trap-term")
+    manager.terminate_all()
+    assert proc.returncode == 0
+    assert fake_ros2.signal_events() == ["term"]
+    assert manager.processes == []
+
+
+def test_terminate_all_escalates_when_sigterm_is_ignored(fake_ros2, reap_leftovers):
+    manager = ROSProcessManager(grace_period=0.5)
+    proc, _ = start(manager, fake_ros2, reap_leftovers, "ignore-term")
+    manager.terminate_all()
+    assert proc.returncode == -signal.SIGKILL
+    assert manager.processes == []
+
+
+def test_terminate_all_with_already_exited_process(manager, fake_ros2):
+    fake_ros2.mode("exit")
+    proc = manager.launch("fake_pkg", "fake.launch.py")
+    assert wait_until(lambda: proc.poll() is not None, timeout=10)
+    manager.terminate_all()
+    assert manager.processes == []
+
+
+def test_repeated_terminate_all_after_stop_process(manager, fake_ros2, reap_leftovers):
+    proc, _ = start(manager, fake_ros2, reap_leftovers, "sleep")
+    manager.stop_process(proc)
+    manager.terminate_all()
+    manager.terminate_all()
+    manager.stop_process(proc)
+    assert manager.processes == []
+
+
+def test_with_block_stops_the_process(manager, fake_ros2, reap_leftovers):
+    fake_ros2.mode("trap-term")
+    with manager.launch("fake_pkg", "fake.launch.py") as proc:
+        info = fake_ros2.wait_ready()
+        reap_leftovers.extend([proc.pid, info["pid"]])
+    assert proc.returncode == 0
+    assert fake_ros2.signal_events() == ["term"]
+    assert proc not in manager.processes
+
+
+def test_with_block_stops_the_process_on_error(manager, fake_ros2, reap_leftovers):
+    fake_ros2.mode("sleep")
+    with pytest.raises(RuntimeError):
+        with manager.run("fake_pkg", "node") as proc:
+            fake_ros2.wait_ready()
+            reap_leftovers.append(proc.pid)
+            raise RuntimeError("test failure")
     assert proc.returncode is not None
     assert manager.processes == []

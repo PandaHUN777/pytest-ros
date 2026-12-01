@@ -16,7 +16,7 @@ def manager():
 
 
 class RecordingPopen:
-    """Replaces subprocess.Popen and records the call instead of starting a process."""
+    """Replaces the Popen class used by the manager and records the call instead of starting a process."""
 
     calls = []
 
@@ -24,13 +24,19 @@ class RecordingPopen:
         self.args = args
         self.kwargs = kwargs
         self.pid = 999_999_999
+        # Report the fake process as already reaped so cleanup sends no signals.
+        self.returncode = 0
         RecordingPopen.calls.append(self)
+    def poll(self):
+        return self.returncode
+    def wait(self, timeout=None):
+        return self.returncode
 
 
 @pytest.fixture
 def recorded_popen(monkeypatch):
     RecordingPopen.calls = []
-    monkeypatch.setattr(process_module.subprocess, "Popen", RecordingPopen)
+    monkeypatch.setattr(process_module, "ManagedProcess", RecordingPopen)
     # The recorded "process" does not exist, so cleanup has nothing to kill.
     monkeypatch.setattr(process_module.psutil, "process_iter", lambda attrs: iter(()))
     return RecordingPopen.calls
