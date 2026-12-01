@@ -220,3 +220,15 @@ def test_timeout_fires_again_after_being_reset(monitor):
     assert monitor.get_status("timeout") is False
     assert monitor.wait_for_status("success", poll_interval=0.02) is False
     assert monitor.get_status("timeout") is True
+
+
+def test_executor_wait_stays_positive_across_timeout_expiry(make_monitor, fake_rclpy):
+    # The remaining time is read once per spin, so the wait passed to
+    # spin_once() cannot go negative when the deadline passes mid-check.
+    monitor = make_monitor()
+    executor = fake_rclpy.executors[-1]
+    monitor.set_timeout(0.15)
+    assert wait_until(lambda: monitor.get_condition("episode_timeout"), timeout=5.0)
+    before = executor.spin_count
+    assert wait_until(lambda: executor.spin_count >= before + 3)
+    assert all(t is not None and 0 < t <= SPIN_TIMEOUT for t in executor.spin_timeouts), executor.spin_timeouts

@@ -274,16 +274,28 @@ class EpisodeMonitor:
             return None
         return self._start_time + self._timeout - time.time()
 
-    def _check_episode_timeout(self):
-        """Sets 'episode_timeout' once the timeout has passed. Returns True if it has."""
+    def _update_episode_timeout(self):
+        """Sets 'episode_timeout' once the timeout has passed.
+
+        Reads the clock once, under the timeout lock, so the expiry decision
+        and the returned value always agree.
+
+        Returns:
+            float | None: Seconds left before the timeout (> 0), 0.0 if it has
+            passed, or None if no timeout is set.
+        """
         with self._timeout_lock:
             remaining = self._timeout_remaining()
             if remaining is None or remaining > 0:
-                return False
+                return remaining
             if not self._conditions['episode_timeout']['value']:
                 self.node.get_logger().error(f"Episode timeout of {self._timeout}s exceeded.")
                 self._update_condition('episode_timeout', True)
-            return True
+            return 0.0
+
+    def _check_episode_timeout(self):
+        """Sets 'episode_timeout' once the timeout has passed. Returns True if it has."""
+        return self._update_episode_timeout() == 0.0
 
     def _update_condition(self, condition_name, value):
         """
@@ -408,10 +420,11 @@ class EpisodeMonitor:
 
             # Check for episode timeout. The executor keeps spinning after a
             # timeout so callbacks still update conditions.
-            if not self._check_episode_timeout():
-                remaining = self._timeout_remaining()
-                if remaining is not None:
-                    wait = min(wait, remaining)
+            # remaining is None (no timeout), 0.0 (expired), or positive, so
+            # spin_once() never receives a negative or zero wait.
+            remaining = self._update_episode_timeout()
+            if remaining:
+                wait = min(wait, remaining)
 
             # Process pending callbacks on the internal node, blocking briefly when idle
             self._executor.spin_once(timeout_sec=wait)
