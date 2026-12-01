@@ -22,7 +22,7 @@ Provided by your ROS 2 installation, not by PyPI:
 - `sensor_msgs`: used by `VideoRecorder`.
 - Any message, service, or launch packages your tests use.
 
-These are not listed in the package metadata, because `pip` cannot install them. Install them with your ROS distribution (for example `sudo apt install ros-<distro>-ros-base`) and source ROS before running pytest. Without a sourced ROS environment the plugin still loads, but the fixtures cannot run.
+These are not listed in the package metadata, because `pip` cannot install them. Install them with your ROS distribution (for example `sudo apt install ros-<distro>-ros-base`). Source ROS before running tests that request `ros_context` or `ros_monitor`. Without a sourced ROS environment the plugin still loads and tests that do not use ROS fixtures run normally. Tests that request `ros_context` or `ros_monitor` are skipped with a message saying `rclpy` is not importable.
 
 Development extra: `pip install pytest-ros[dev]` adds `hatch`, `black`, and `pytest-cov`.
 
@@ -51,7 +51,7 @@ pip install pytest-ros
 pytest
 ```
 
-Every pytest run must start from a shell with ROS sourced. The plugin loads automatically and its `ros_context` fixture is autouse.
+The plugin loads automatically. Run pytest from a shell with ROS sourced when your tests use the ROS fixtures. ROS is initialized only when a test requests `ros_context` or `ros_monitor`.
 
 Recent `opencv-python-headless` releases require NumPy 2, while ROS distributions on Ubuntu ship NumPy 1 through apt, so `pip` installs NumPy 2 alongside the ROS copy. If a ROS package you use, such as `cv_bridge`, needs NumPy 1, add a constraint and `pip` will pick a compatible OpenCV release:
 
@@ -63,9 +63,9 @@ pip install pytest-ros "numpy<2"
 
 | Fixture | Scope | Provides | Teardown |
 | --- | --- | --- | --- |
-| `ros_context` | session, autouse | Calls `rclpy.init()` once per session | `rclpy.shutdown()` if still active |
+| `ros_context` | session | Calls `rclpy.init()` on first use, or reuses a context that is already active | `rclpy.shutdown()` only if the fixture initialized the context and it is still active |
 | `ros_process_manager` | function | `ROSProcessManager` with `run()` and `launch()` | `terminate_all()` |
-| `ros_monitor` | function | `EpisodeMonitor` whose node is already spinning in a background thread | `shutdown()` destroys the node |
+| `ros_monitor` | function, uses `ros_context` | `EpisodeMonitor` whose node is already spinning in a background thread | `shutdown()` destroys the node |
 
 ```python
 import rclpy
