@@ -34,6 +34,13 @@ def _signal_group(pgid, sig):
         pass
 
 
+def _pgid(pid):
+    try:
+        return os.getpgid(pid)
+    except (ProcessLookupError, PermissionError):
+        return None
+
+
 def _group_alive(pgid):
     try:
         os.killpg(pgid, 0)
@@ -108,6 +115,9 @@ class MultiProcessManager:
         # Only signal groups whose leader has not been reaped yet. Until it is
         # reaped, its pid (and so the pgid) cannot be reused by another process.
         groups = [p.pid for p in procs if p.returncode is None]
+        # killpg() already reaches tagged processes inside those groups, so
+        # signalling them individually as well would deliver every signal twice.
+        tagged = [p for p in tagged if _pgid(p.pid) not in groups]
 
         def send(sig):
             for pgid in groups:
