@@ -80,17 +80,15 @@ def test_context_is_active(ros_context):
 `ros_process_manager.run(package, executable, arguments=None)` runs `ros2 run ...`. `ros_process_manager.launch(package, launch_file, arguments=None)` runs `ros2 launch ...`. Both return immediately with a `subprocess.Popen` handle. They do not wait for nodes to be ready, so use a monitor condition for that.
 
 ```python
-proc = ros_process_manager.launch("my_bringup", "system.launch.py", ["use_sim_time:=false"])
-try:
+with ros_process_manager.launch("my_bringup", "system.launch.py", ["use_sim_time:=false"]) as proc:
     ...  # test body
-finally:
-    ros_process_manager.stop_process(proc)
 ```
 
+Leaving the `with` block stops the process, also when the test body raises. You can call `ros_process_manager.stop_process(proc)` directly instead.
+
 - Each command runs in its own process group without a shell, so arguments are passed as-is and shell syntax (pipes, redirects, `$VAR`) is not interpreted.
-- `stop_process()` sends `SIGKILL` to the whole process group. Nodes get no chance to shut down cleanly.
-- Fixture teardown calls `terminate_all()`. It kills every process group the manager started, plus any process whose environment carries the manager's `ROS_SESSION_ID`, which catches children that left the group. Processes that `psutil` cannot inspect are skipped.
-- Despite what the docstrings say, the returned handle is a plain `Popen` object, not a context manager that stops the process. `with proc:` waits for the process to exit, which for a ROS node means waiting forever. Use `try`/`finally` instead.
+- `stop_process()` sends `SIGTERM` to the whole process group so nodes can shut down cleanly. If the group is still running after the grace period (5 seconds by default, set with `ROSProcessManager(grace_period=...)` or `stop_process(proc, grace_period=...)`), it sends `SIGKILL`. It then reaps the process and stops tracking it. Calling it again, or on a process that already exited, does nothing.
+- Fixture teardown calls `terminate_all()`. It stops every process group the manager started, plus any process whose environment carries the manager's `ROS_SESSION_ID`, which catches children that left the group. It uses the same `SIGTERM`, grace period, `SIGKILL` sequence and leaves `processes` empty. Processes that `psutil` cannot inspect are skipped.
 
 ## Monitor
 
