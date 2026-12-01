@@ -14,8 +14,6 @@ import pytest
 
 pytestmark = pytest.mark.ros
 
-ISSUE_1 = "#1: run() drops its arguments under shell=True; https://github.com/seantfish/pytest-ros/issues/1"
-
 
 @pytest.fixture(scope="module", autouse=True)
 def require_launch_testing():
@@ -50,7 +48,6 @@ def wait_for_good_proc(pgid, timeout=15.0):
     return None
 
 
-@pytest.mark.xfail(reason=ISSUE_1, strict=True)
 def test_run_starts_executable_with_arguments_and_stop_ends_it(ros_process_manager):
     proc = ros_process_manager.run("launch_testing", "good_proc.py", ["--flag", "two words"])
     try:

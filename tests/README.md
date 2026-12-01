@@ -37,7 +37,6 @@ Tests marked `xfail` reproduce open issues. Each reason names the issue. `xfail_
 
 | Issue | Area | Tests |
 | --- | --- | --- |
-| #1 | Commands run through a shell | `unit/test_process_args.py`, `integration/test_ros_process.py` |
 | #2 | Cleanup sends `SIGKILL` at once and never reaps | `unit/test_process_cleanup.py` |
 | #3 | `wait_for_status()` timeout handling | `unit/test_monitor_timeout.py` |
 | #4 | Status definitions are not validated | `unit/test_monitor_status.py` |

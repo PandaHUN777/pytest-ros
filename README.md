@@ -87,7 +87,7 @@ finally:
     ros_process_manager.stop_process(proc)
 ```
 
-- Each command runs through a shell in its own process group. Pass only trusted arguments.
+- Each command runs in its own process group without a shell, so arguments are passed as-is and shell syntax (pipes, redirects, `$VAR`) is not interpreted.
 - `stop_process()` sends `SIGKILL` to the whole process group. Nodes get no chance to shut down cleanly.
 - Fixture teardown calls `terminate_all()`. It kills every process group the manager started, plus any process whose environment carries the manager's `ROS_SESSION_ID`, which catches children that left the group. Processes that `psutil` cannot inspect are skipped.
 - Despite what the docstrings say, the returned handle is a plain `Popen` object, not a context manager that stops the process. `with proc:` waits for the process to exit, which for a ROS node means waiting forever. Use `try`/`finally` instead.
