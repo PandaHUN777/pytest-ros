@@ -40,6 +40,9 @@ class EpisodeMonitor:
         # Monitor start time
         self._start_time = time.time()
         self._timeout = timeout
+        # Guards the episode clock and the 'episode_timeout' condition, which
+        # the executor thread and the caller's thread both update.
+        self._timeout_lock = threading.Lock()
 
         # Initialize the internal ROS 2 node
         self.node = Node(name)
@@ -68,9 +71,16 @@ class EpisodeMonitor:
         The episode clock starts when the monitor is created and restarts on
         every call to this method. When the clock passes the timeout, the
         'episode_timeout' condition is set and the 'timeout' status becomes True.
+
+        Calling this method also clears an episode timeout that has already
+        occurred, so 'timeout' (and 'complete', unless another of its
+        conditions is True) becomes False again.
         """
-        self._start_time = time.time()  # Reset start time whenever timeout is set
-        self._timeout = timeout
+        with self._timeout_lock:
+            self._start_time = time.time()  # Reset start time whenever timeout is set
+            self._timeout = timeout
+            if self._conditions['episode_timeout']['value']:
+                self._update_condition('episode_timeout', None)
         self._logger.info(f"Episode timeout set to {timeout} seconds from time {self._start_time}.")
 
 
@@ -266,13 +276,14 @@ class EpisodeMonitor:
 
     def _check_episode_timeout(self):
         """Sets 'episode_timeout' once the timeout has passed. Returns True if it has."""
-        remaining = self._timeout_remaining()
-        if remaining is None or remaining > 0:
-            return False
-        if not self._conditions['episode_timeout']['value']:
-            self.node.get_logger().error(f"Episode timeout of {self._timeout}s exceeded.")
-            self._update_condition('episode_timeout', True)
-        return True
+        with self._timeout_lock:
+            remaining = self._timeout_remaining()
+            if remaining is None or remaining > 0:
+                return False
+            if not self._conditions['episode_timeout']['value']:
+                self.node.get_logger().error(f"Episode timeout of {self._timeout}s exceeded.")
+                self._update_condition('episode_timeout', True)
+            return True
 
     def _update_condition(self, condition_name, value):
         """

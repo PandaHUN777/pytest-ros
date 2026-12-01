@@ -195,3 +195,28 @@ def test_status_evaluation_works_after_timeout(monitor):
     # Conditions still update and statuses still resolve.
     monitor._update_condition("goal", True)
     assert monitor.get_status("success") is True
+
+
+@pytest.mark.parametrize("new_timeout", [10.0, None])
+def test_set_timeout_clears_an_expired_timeout(monitor, new_timeout):
+    monitor.set_timeout(0.1)
+    assert monitor.wait_for_status("success", poll_interval=0.02) is False
+    assert monitor.get_status("complete") is True
+
+    monitor.set_timeout(new_timeout)
+    # Give the executor thread several spins to re-fire if it still would.
+    time.sleep(3 * SPIN_TIMEOUT)
+    assert monitor.get_condition("episode_timeout") is None
+    assert monitor.get_status("timeout") is False
+    assert monitor.get_status("complete") is False
+    set_later(monitor, "goal", True, 0.1)
+    assert monitor.wait_for_status("success", poll_interval=0.02) is True
+
+
+def test_timeout_fires_again_after_being_reset(monitor):
+    monitor.set_timeout(0.1)
+    assert monitor.wait_for_status("success", poll_interval=0.02) is False
+    monitor.set_timeout(0.2)
+    assert monitor.get_status("timeout") is False
+    assert monitor.wait_for_status("success", poll_interval=0.02) is False
+    assert monitor.get_status("timeout") is True
