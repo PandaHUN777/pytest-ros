@@ -5,10 +5,12 @@ import time
 
 import pytest
 
+from pytest_ros.monitor import EpisodeMonitor
 from support.fake_ros import wait_until
 
+SPIN_TIMEOUT = EpisodeMonitor.SPIN_TIMEOUT_SEC
+
 ISSUE_3 = "#3: wait_for_status() timeout handling; https://github.com/seantfish/pytest-ros/issues/3"
-ISSUE_5 = "#5: executor busy-spins with timeout_sec=0.0; https://github.com/seantfish/pytest-ros/issues/5"
 
 
 def set_later(monitor, condition, value, delay):
@@ -99,7 +101,50 @@ def test_executor_processes_the_monitor_node(make_monitor, fake_rclpy):
     assert wait_until(lambda: executor.spin_count > 0)
 
 
-# Open defects from issues #3 and #5.
+# Executor waiting (issue #5).
+
+def test_executor_does_not_spin_with_zero_timeout(make_monitor, fake_rclpy):
+    make_monitor()
+    executor = fake_rclpy.executors[-1]
+    assert wait_until(lambda: executor.spin_count >= 3)
+    assert all(t is not None and t > 0 for t in executor.spin_timeouts), executor.spin_timeouts
+    assert max(executor.spin_timeouts) <= SPIN_TIMEOUT
+
+
+def test_idle_executor_spin_rate_is_bounded(make_monitor, fake_rclpy):
+    # The fake spin returns after max(timeout, 1 ms), so a zero-timeout loop
+    # would spin hundreds of times here.
+    make_monitor()
+    executor = fake_rclpy.executors[-1]
+    before = executor.spin_count
+    time.sleep(0.5)
+    spins = executor.spin_count - before
+    assert spins <= 0.5 / SPIN_TIMEOUT + 3, spins
+
+
+def test_shutdown_joins_even_if_executor_does_not_wake_the_thread(make_monitor, fake_rclpy, monkeypatch):
+    monitor = make_monitor()
+    executor = fake_rclpy.executors[-1]
+    # Make shutdown() leave a spin in progress running to its full timeout.
+    monkeypatch.setattr(executor, "shutdown", lambda timeout_sec=None: True)
+    started = time.monotonic()
+    monitor.shutdown()
+    assert not monitor._spin_thread.is_alive()
+    assert time.monotonic() - started < SPIN_TIMEOUT + 0.5
+
+
+def test_episode_timeout_fires_within_documented_tolerance(make_monitor):
+    timeout = 0.3
+    monitor = make_monitor()
+    monitor.set_timeout(timeout)
+    started = time.monotonic()
+    assert wait_until(lambda: monitor.get_condition("episode_timeout"), timeout=5.0, interval=0.002)
+    elapsed = time.monotonic() - started
+    # Allow extra time for thread scheduling on a loaded runner.
+    assert timeout <= elapsed < timeout + SPIN_TIMEOUT + 0.2, elapsed
+
+
+# Open defects from issue #3.
 
 @pytest.mark.xfail(reason=ISSUE_3, raises=TypeError, strict=True)
 def test_wait_without_timeout_does_not_raise(monitor):
@@ -122,9 +167,3 @@ def test_wait_timeout_keeps_timeout_status_valid(monitor, fake_rclpy):
     assert monitor.get_condition("episode_timeout") is True
 
 
-@pytest.mark.xfail(reason=ISSUE_5, strict=True)
-def test_executor_does_not_spin_with_zero_timeout(make_monitor, fake_rclpy):
-    make_monitor()
-    executor = fake_rclpy.executors[-1]
-    assert wait_until(lambda: executor.spin_count >= 3)
-    assert all(t is not None and t > 0 for t in executor.spin_timeouts), executor.spin_timeouts

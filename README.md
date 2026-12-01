@@ -105,7 +105,7 @@ Built-in statuses:
 - `timeout`: true once the episode timeout set by `set_timeout()` expires, or a fatal service timeout occurs.
 - `complete`: true when `timeout` is true. Add your own conditions to it to end a wait early, for example on success or on a failure condition.
 
-`wait_for_status(name)` polls until the status is true (returns `True`), or until `complete` becomes true or the timeout elapses (returns `False`). **Call `set_timeout(seconds)` before `wait_for_status()`.** The fixture creates the monitor without a timeout, and waiting without one raises `TypeError`. `set_timeout()` also restarts the episode clock. Once the episode timeout fires, the monitor stops processing callbacks, so use a new test (and a new monitor) for further checks.
+`wait_for_status(name)` polls until the status is true (returns `True`), or until `complete` becomes true or the timeout elapses (returns `False`). **Call `set_timeout(seconds)` before `wait_for_status()`.** The fixture creates the monitor without a timeout, and waiting without one raises `TypeError`. `set_timeout()` also restarts the episode clock. The episode timeout fires within 0.1 s (`EpisodeMonitor.SPIN_TIMEOUT_SEC`) after it expires, or later if a callback is still running at that moment. Once the episode timeout fires, the monitor stops processing callbacks, so use a new test (and a new monitor) for further checks.
 
 Service example, using the `demo_nodes_cpp` add-two-ints server:
 
