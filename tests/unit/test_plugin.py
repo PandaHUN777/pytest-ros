@@ -16,7 +16,6 @@ import pytest
 
 from support.fake_ros import wait_until
 
-ISSUE_6 = "#6: ros_context is autouse and assumes rclpy; https://github.com/seantfish/pytest-ros/issues/6"
 UNTRACKED_IMPORT = (
     "no issue yet: video_recorder's `msg: Image` annotations raise NameError "
     "at import time when ROS is missing"
@@ -141,32 +140,28 @@ def _running(pid):
         return False
 
 
-# Open defects from issue #6.
+# Loading without ROS and context ownership (issue #6).
 
-@pytest.mark.xfail(reason=ISSUE_6, strict=True)
 def test_non_ros_tests_pass_without_ros(without_ros, pytester):
     pytester.makepyfile("def test_plain(): assert True")
     without_ros.run().assert_outcomes(passed=1)
 
 
-@pytest.mark.xfail(reason=ISSUE_6, strict=True)
 def test_ros_fixture_without_ros_reports_a_clear_reason(without_ros, pytester):
     pytester.makepyfile("def test_needs_ros(ros_monitor): pass")
     result = without_ros.run("-rs")
     assert "NameError" not in result.stdout.str()
     outcomes = result.parseoutcomes()
-    assert outcomes.get("skipped") == 1 or outcomes.get("errors") == 1
+    assert outcomes.get("skipped") == 1
     result.stdout.fnmatch_lines(["*rclpy*"])
 
 
-@pytest.mark.xfail(reason=ISSUE_6, strict=True)
 def test_non_ros_session_does_not_initialize_ros(with_fake_ros, pytester):
     pytester.makepyfile("def test_plain(): assert True")
     with_fake_ros.run().assert_outcomes(passed=1)
     assert with_fake_ros.rclpy_events() == []
 
 
-@pytest.mark.xfail(reason=ISSUE_6, strict=True)
 def test_existing_context_is_reused_and_not_shut_down(with_fake_ros, pytester):
     # The application initializes ROS itself and expects to shut it down.
     pytester.makeconftest("""
@@ -187,6 +182,44 @@ def test_existing_context_is_reused_and_not_shut_down(with_fake_ros, pytester):
     """)
     with_fake_ros.run().assert_outcomes(passed=1)
     assert with_fake_ros.rclpy_events() == ["init", "still ok"]
+
+
+def test_ros_context_without_ros_is_skipped(without_ros, pytester):
+    pytester.makepyfile("""
+        def test_needs_ros(ros_context): pass
+        def test_plain(): pass
+    """)
+    result = without_ros.run("-rs")
+    result.assert_outcomes(passed=1, skipped=1)
+    result.stdout.fnmatch_lines(["*rclpy is not importable*"])
+
+
+def test_ros_fixtures_share_one_plugin_owned_context(with_fake_ros, pytester):
+    pytester.makepyfile("""
+        import rclpy
+        def test_plain():
+            assert not rclpy.ok()
+        def test_context(ros_context):
+            assert rclpy.ok()
+        def test_monitor_and_context(ros_context, ros_monitor):
+            assert rclpy.ok()
+        def test_monitor(ros_monitor):
+            assert rclpy.ok()
+    """)
+    with_fake_ros.run().assert_outcomes(passed=4)
+    assert with_fake_ros.rclpy_events() == ["init", "shutdown"]
+
+
+def test_context_shut_down_by_test_is_not_shut_down_again(with_fake_ros, pytester):
+    pytester.makepyfile("""
+        import rclpy
+        def test_shuts_down(ros_context):
+            rclpy.shutdown()
+    """)
+    result = with_fake_ros.run()
+    result.assert_outcomes(passed=1)
+    assert "RuntimeError" not in result.stdout.str()
+    assert with_fake_ros.rclpy_events() == ["init", "shutdown"]
 
 
 # Import without ROS.

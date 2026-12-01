@@ -1,10 +1,6 @@
 """Shared configuration for the pytest-ros test suite.
 
-The suite disables the installed pytest-ros plugin (``-p no:pytest_ros`` in
-``pyproject.toml``) because its autouse ``ros_context`` fixture raises
-``NameError`` in every test when ``rclpy`` is missing (issue #6). The plugin is
-registered here only when ``rclpy`` can be imported, so the ROS integration
-tests under ``tests/integration`` can use its fixtures.
+The installed pytest-ros plugin is loaded through its ``pytest11`` entry point.
 
 Tests marked ``ros`` are skipped when ``rclpy`` cannot be imported.
 """
@@ -14,8 +10,6 @@ import pytest
 from pytest_ros import RCLPY_AVAILABLE
 
 pytest_plugins = ["pytester"]
-if RCLPY_AVAILABLE:
-    pytest_plugins.append("pytest_ros.plugin")
 
 
 def pytest_collection_modifyitems(config, items):

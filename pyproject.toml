@@ -54,10 +54,7 @@ allow-direct-references = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-# The installed plugin is disabled for this suite because its autouse fixture
-# fails without rclpy (issue #6). tests/conftest.py registers it when rclpy is
-# available.
-addopts = ["-p", "no:pytest_ros", "--strict-markers"]
+addopts = ["--strict-markers"]
 markers = [
     "ros: needs a sourced ROS 2 environment; skipped when rclpy is not importable",
 ]
