@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = "A pytest plugin for integration testing of ROS 2 systems"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
+license = "Apache-2.0"
 authors = [
   { name = "Sean Fish", email = "seanfish@gatech.edu" },
 ]
