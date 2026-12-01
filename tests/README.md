@@ -41,7 +41,6 @@ Tests marked `xfail` reproduce open issues. Each reason names the issue. `xfail_
 | #2 | Cleanup sends `SIGKILL` at once and never reaps | `unit/test_process_cleanup.py` |
 | #3 | `wait_for_status()` timeout handling | `unit/test_monitor_timeout.py` |
 | #4 | Status definitions are not validated | `unit/test_monitor_status.py` |
-| #5 | Executor busy-spins | `unit/test_monitor_timeout.py` |
 | #6 | Plugin assumes `rclpy`, owns every context | `unit/test_plugin.py` |
 | #8 | Image decoder ignores `step` and `is_bigendian` | `unit/test_video_decode.py` |
 | #9 | Recorder resource ownership | `unit/test_video_recorder.py` |

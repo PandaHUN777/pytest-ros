@@ -20,6 +20,11 @@ class EpisodeMonitor:
     or a specific value to be met.
     """
 
+    # Longest time the executor thread blocks waiting for work. It bounds how
+    # late the episode timeout can fire and how long shutdown() can wait for
+    # the thread if the executor does not wake it.
+    SPIN_TIMEOUT_SEC = 0.1
+
     def __init__(
         self,
         name: str,
@@ -355,20 +360,31 @@ class EpisodeMonitor:
     
 
     def _run(self):
-        """Internal background loop running the executor."""
+        """Internal background loop running the executor.
+
+        Each ``spin_once`` call blocks until a callback is ready, the executor
+        is shut down, or the wait times out. The wait lasts at most
+        ``SPIN_TIMEOUT_SEC``, and ends early at the episode deadline, so the
+        episode timeout fires within ``SPIN_TIMEOUT_SEC`` of expiring unless a
+        callback is still running at that moment.
+        """
         self._is_running.set()
-        
+
         while rclpy.ok() and not self._stop_event.is_set():
-            # Safely process pending callbacks on the internal node
-            self._executor.spin_once(timeout_sec=0.0)
+            wait = self.SPIN_TIMEOUT_SEC
 
             # Check for episode timeout
-            if self._timeout is not None and (time.time() - self._start_time) > self._timeout:
-                self.node.get_logger().error(f"Episode timeout of {self._timeout}s exceeded.")
-                self._update_condition('episode_timeout', True)
+            if self._timeout is not None:
+                remaining = self._start_time + self._timeout - time.time()
+                if remaining <= 0:
+                    self.node.get_logger().error(f"Episode timeout of {self._timeout}s exceeded.")
+                    self._update_condition('episode_timeout', True)
+                    break
+                wait = min(wait, remaining)
 
-                break
-                
+            # Process pending callbacks on the internal node, blocking briefly when idle
+            self._executor.spin_once(timeout_sec=wait)
+
 
     def shutdown(self):
         """
