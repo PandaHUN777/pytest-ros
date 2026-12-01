@@ -25,6 +25,9 @@ class EpisodeMonitor:
     # the thread if the executor does not wake it.
     SPIN_TIMEOUT_SEC = 0.1
 
+    # Accepted values for the ``trigger`` argument of register_status().
+    TRIGGERS = ('ANY', 'ALL')
+
     def __init__(
         self,
         name: str,
@@ -40,9 +43,10 @@ class EpisodeMonitor:
         # Monitor start time
         self._start_time = time.time()
         self._timeout = timeout
-        # Guards the episode clock and the 'episode_timeout' condition, which
-        # the executor thread and the caller's thread both update.
-        self._timeout_lock = threading.Lock()
+        # Guards conditions, statuses, and the episode clock. The executor
+        # thread, service poll threads, and the caller's thread all use them.
+        # Reentrant because status evaluation and registration nest.
+        self._lock = threading.RLock()
 
         # Initialize the internal ROS 2 node
         self.node = Node(name)
@@ -62,8 +66,9 @@ class EpisodeMonitor:
         
         # Create default statuses
         self.register_condition(condition_name='episode_timeout')
+        self.register_condition(condition_name='episode_complete')  # Set by mark_complete()
         self.register_status(status_name='timeout', conditions=['episode_timeout'], trigger='ANY') # Evaluates to True if any timeouts occur
-        self.register_status(status_name='complete', conditions=['timeout'], trigger='ANY') # A special status that can be triggered by any condition or externally to indicate episode completion
+        self.register_status(status_name='complete', conditions=['timeout', 'episode_complete'], trigger='ANY') # True on timeout, mark_complete(), or any condition added to it
         
     def set_timeout(self, timeout: float | None):
         """Sets a new episode timeout in seconds, or None for no timeout.
@@ -76,7 +81,7 @@ class EpisodeMonitor:
         occurred, so 'timeout' (and 'complete', unless another of its
         conditions is True) becomes False again.
         """
-        with self._timeout_lock:
+        with self._lock:
             self._start_time = time.time()  # Reset start time whenever timeout is set
             self._timeout = timeout
             if self._conditions['episode_timeout']['value']:
@@ -91,7 +96,41 @@ class EpisodeMonitor:
         Parameters:
             condition_name (str): The name of the condition.
         """
-        self._conditions[condition_name] = {'value': None, 'interface': 'manual'}  # Initialize condition value as None
+        with self._lock:
+            self._check_not_status(condition_name)
+            self._conditions[condition_name] = {'value': None, 'interface': 'manual'}  # Initialize condition value as None
+
+    def set_condition(self, condition_name, value):
+        """
+        Sets the value of a condition registered with register_condition().
+
+        Parameters:
+            condition_name (str): The name of the condition.
+            value (bool | None): True, False, or None (pending).
+
+        Raises:
+            KeyError: If the condition is not registered.
+            ValueError: If the condition is a status, a topic or service
+                condition, or the value is not True, False, or None.
+        """
+        if value is not None and not isinstance(value, bool):
+            raise ValueError(f"Condition value must be True, False, or None, got {value!r}.")
+        with self._lock:
+            info = self._conditions.get(condition_name)
+            if info is None:
+                raise KeyError(f"Condition '{condition_name}' is not registered.")
+            if info['interface'] != 'manual':
+                raise ValueError(
+                    f"Condition '{condition_name}' is not a manual condition and cannot be set directly."
+                )
+            self._update_condition(condition_name, value)
+
+    def mark_complete(self):
+        """
+        Marks the episode complete, so the 'complete' status becomes True and
+        any wait_for_status() call returns.
+        """
+        self.set_condition('episode_complete', True)
 
     def get_condition(self, condition_name):
         """
@@ -103,10 +142,11 @@ class EpisodeMonitor:
         Returns:
             bool: The current value of the condition, or None if the condition is not registered.
         """
-        condition_info = self._conditions.get(condition_name)
-        if condition_info:
-            return condition_info['value']
-        return None
+        with self._lock:
+            condition_info = self._conditions.get(condition_name)
+            if condition_info:
+                return condition_info['value']
+            return None
 
     def register_topic_condition(self, condition_name, topic_name, msg_type, value_check=None):
         """
@@ -119,13 +159,15 @@ class EpisodeMonitor:
             msg_type: The ROS message type to expect (e.g., std_msgs.msg.String).
             value_check (callable, optional): A function that takes a message and returns True if it meets the desired condition. If None, any message will suffice.
         """
-        self._conditions[condition_name] = {'value': None, 'interface': None}  # Initialize condition value as None
-        self._conditions[condition_name]['interface'] = self._setup_subscription(
-            condition_name=condition_name,
-            topic_name=topic_name, 
-            msg_type=msg_type, 
-            value_check=value_check
-        )
+        with self._lock:
+            self._check_not_status(condition_name)
+            self._conditions[condition_name] = {'value': None, 'interface': None}  # Initialize condition value as None
+            self._conditions[condition_name]['interface'] = self._setup_subscription(
+                condition_name=condition_name,
+                topic_name=topic_name,
+                msg_type=msg_type,
+                value_check=value_check
+            )
 
     
 
@@ -154,12 +196,18 @@ class EpisodeMonitor:
             timeout (float, optional): Maximum time to keep trying the service call before giving up. If None, it will keep trying indefinitely.
             timeout_is_fatal (bool, optional): If True, the timeout will be reported as an episode timeout.
         """
-        self._conditions[condition_name] = {'value': None, 'interface': None}  # Initialize condition value as None
-        if timeout is not None:
-            self._conditions[f'{condition_name}_timeout'] = {'value': False, 'interface': None} 
-            if timeout_is_fatal:
-                self.add_condition_to_status('timeout', f'{condition_name}_timeout')
-        self._conditions[condition_name]['interface'] = self._setup_client(
+        with self._lock:
+            self._check_not_status(condition_name)
+            if timeout is not None:
+                self._check_not_status(f'{condition_name}_timeout')
+            if start_on_status is not None and start_on_status not in self._statuses:
+                raise ValueError(f"start_on_status '{start_on_status}' is not a registered status.")
+            self._conditions[condition_name] = {'value': None, 'interface': 'service'}  # Initialize condition value as None
+            if timeout is not None:
+                self._conditions[f'{condition_name}_timeout'] = {'value': False, 'interface': 'service'}
+                if timeout_is_fatal:
+                    self.add_condition_to_status('timeout', f'{condition_name}_timeout')
+        self._setup_client(
             condition_name=condition_name,
             service_name=service_name,
             srv_type=srv_type,
@@ -176,19 +224,36 @@ class EpisodeMonitor:
 
         Parameters:
             status_name (str): The name of the status.
-            conditions (list of str): A list of condition names that contribute to this status.
+            conditions (list of str): Names of registered conditions or statuses that contribute to this status.
             trigger (str): 'ANY' or 'ALL' - determines how multiple conditions are evaluated.
-        """
-        # Prevent overwriting existing statuses
-        if status_name in self._statuses:
-            self.node.get_logger().warning(f"Status '{status_name}' is already registered. Skipping registration.")
-            return
-        self._statuses[status_name] = {
-            'trigger': trigger,
-            'conditions': conditions
-        }
-        self._conditions.setdefault(status_name, {'value': None, 'interface': 'status'})  # Ensure the status itself is also a condition for potential nesting
 
+        Raises:
+            ValueError: If the trigger is not 'ANY' or 'ALL', a condition is
+                not registered, the status refers to itself, or the name is
+                already used by a condition.
+        """
+        if trigger not in self.TRIGGERS:
+            raise ValueError(f"Invalid trigger {trigger!r} for status '{status_name}'; expected one of {self.TRIGGERS}.")
+        conditions = list(conditions)
+        with self._lock:
+            # Prevent overwriting existing statuses
+            if status_name in self._statuses:
+                self._logger.warning(f"Status '{status_name}' is already registered. Skipping registration.")
+                return
+            if status_name in self._conditions:
+                raise ValueError(f"Cannot register status '{status_name}': a condition with that name already exists.")
+            if status_name in conditions:
+                raise ValueError(f"Status '{status_name}' cannot depend on itself.")
+            missing = [c for c in conditions if c not in self._conditions]
+            if missing:
+                raise ValueError(f"Status '{status_name}' refers to unregistered conditions: {missing}.")
+            # Every condition already exists and the new status is not one of
+            # them, so this registration cannot create a cycle.
+            self._statuses[status_name] = {
+                'trigger': trigger,
+                'conditions': conditions
+            }
+            self._conditions[status_name] = {'value': None, 'interface': 'status'}  # The status itself is also a condition for nesting
 
     def add_condition_to_status(self, status_name, condition_name):
         """
@@ -196,12 +261,20 @@ class EpisodeMonitor:
 
         Parameters:
             status_name (str): The name of the status to update.
-            condition_name (str): The name of the condition to add.
+            condition_name (str): The name of the condition or status to add.
+
+        Raises:
+            ValueError: If the status or condition is not registered, or
+                adding the condition would create a cycle between statuses.
         """
-        if status_name in self._statuses:
+        with self._lock:
+            if status_name not in self._statuses:
+                raise ValueError(f"Status '{status_name}' not found. Cannot add condition '{condition_name}'.")
+            if condition_name not in self._conditions:
+                raise ValueError(f"Condition '{condition_name}' is not registered. Cannot add it to status '{status_name}'.")
+            if self._depends_on(condition_name, status_name):
+                raise ValueError(f"Adding '{condition_name}' to status '{status_name}' would create a cycle.")
             self._statuses[status_name]['conditions'].append(condition_name)
-        else:
-            self.node.get_logger().warning(f"Status '{status_name}' not found. Cannot add condition '{condition_name}'.")
 
     def get_status(self, status_name):
         """
@@ -210,35 +283,49 @@ class EpisodeMonitor:
         Returns:
             bool: True if the logical trigger condition is met, False otherwise.
         """
-        status = self._statuses.get(status_name)
-        if not status:
-            self.node.get_logger().warning(f"Status '{status_name}' is not registered.")
-            return False
+        with self._lock:
+            if status_name not in self._statuses:
+                self._logger.warning(f"Status '{status_name}' is not registered.")
+                return False
+            return self._evaluate_status(status_name)
 
+    def _check_not_status(self, name):
+        """Raises ValueError if ``name`` is already used by a status."""
+        if name in self._statuses:
+            raise ValueError(f"'{name}' is already registered as a status.")
+
+    def _depends_on(self, name, target):
+        """True if ``name`` is ``target`` or a status that depends on it. Call with the lock held."""
+        stack, seen = [name], set()
+        while stack:
+            current = stack.pop()
+            if current == target:
+                return True
+            if current in seen or current not in self._statuses:
+                continue
+            seen.add(current)
+            stack.extend(self._statuses[current]['conditions'])
+        return False
+
+    def _evaluate_status(self, status_name):
+        """Evaluates a status. Call with the lock held.
+
+        Registration keeps the status graph acyclic, so the recursion ends.
+        """
+        status = self._statuses[status_name]
         if len(status['conditions']) == 0:
             return False  # A status with no conditions is considered always False
 
-        # If a condition is actually another status, we need to evaluate it recursively by calling get_status on it.
-        # TODO: This could be optimized with memoization if we expect deep nesting, but for now we assume simple cases.
+        resolved_values = []
         for cond in status['conditions']:
-            if self._conditions[cond]['interface'] == 'status':
-                # If the condition is actually another status, we need to evaluate it recursively
-                self._conditions[cond]['value'] = self.get_status(cond)
-        
-        # Map the list of condition strings to their current real-time boolean states
-        # Using .get('value', False) handles uninitialized or pending states safely.
-        resolved_values = [
-            self._conditions.get(cond, {}).get('value', False) 
-            for cond in status['conditions']
-        ]
+            if cond in self._statuses:
+                # Cache the nested status value so get_condition() can report it
+                self._conditions[cond]['value'] = self._evaluate_status(cond)
+            resolved_values.append(self._conditions[cond]['value'])
 
-        # 2. Evaluate the values against the gate logic
         if status['trigger'] == 'ANY':
             return any(resolved_values)
-        elif status['trigger'] == 'ALL':
-            return all(resolved_values)
-            
-        return False
+        return all(resolved_values)
 
     def wait_for_status(self, status_name: str, poll_interval: float = 0.1) -> bool:
         """
@@ -277,14 +364,14 @@ class EpisodeMonitor:
     def _update_episode_timeout(self):
         """Sets 'episode_timeout' once the timeout has passed.
 
-        Reads the clock once, under the timeout lock, so the expiry decision
+        Reads the clock once, under the lock, so the expiry decision
         and the returned value always agree.
 
         Returns:
             float | None: Seconds left before the timeout (> 0), 0.0 if it has
             passed, or None if no timeout is set.
         """
-        with self._timeout_lock:
+        with self._lock:
             remaining = self._timeout_remaining()
             if remaining is None or remaining > 0:
                 return remaining
@@ -301,7 +388,8 @@ class EpisodeMonitor:
         """
         Updates the value of a condition and checks if the associated status is triggered.
         """
-        self._conditions[condition_name]['value'] = value
+        with self._lock:
+            self._conditions[condition_name]['value'] = value
         self._logger.info(f"Condition '{condition_name}' updated: {value}.")
 
     def _setup_subscription(self, condition_name, topic_name, msg_type, value_check=None):
@@ -372,7 +460,7 @@ class EpisodeMonitor:
                     return
                 start_time = time.time()
                 # Before making the service call, check if the condition has already been met to avoid unnecessary calls
-                if self._conditions[condition_name]['value']:
+                if self.get_condition(condition_name):
                     break
 
                 req = srv_req() if callable(srv_req) else srv_req

@@ -131,7 +131,7 @@ def test_service_condition_starts_on_status(monitor):
     monitor.register_status("go", ["armed"])
     client = register_service(monitor, ServiceBehavior(), start_on_status="go")
     assert not wait_until(lambda: client.requests, timeout=0.3)
-    monitor._update_condition("armed", True)
+    monitor.set_condition("armed", True)
     assert wait_until(lambda: monitor.get_condition("svc_ok"))
 
 

@@ -96,12 +96,16 @@ The monitor tracks named **conditions**. Each one is `None` (pending), `True`, o
 
 - `register_topic_condition(name, topic, msg_type, value_check=None)`: the condition becomes `True` on any message, or takes the result of `value_check(msg)`. It is re-evaluated on every message.
 - `register_service_condition(name, service, srv_type, srv_req, value_check=None, period=1.0, start_on_status=None, timeout=None, timeout_is_fatal=False)`: a background thread calls the service every `period` seconds until `value_check(response)` passes, and then the condition becomes `True`. `srv_req` may be a request object or a callable that returns one. `start_on_status` delays polling until that status is true. If `timeout` passes first, the condition becomes `False`. With `timeout_is_fatal=True`, that also triggers the episode `timeout` status.
-- `register_status(name, conditions, trigger="ALL")`, `add_condition_to_status(status, condition)`, `get_status(name)`.
+- `register_condition(name)` and `set_condition(name, value)`: a manual condition that your test sets to `True`, `False`, or `None`. `set_condition()` raises `KeyError` for an unknown name and `ValueError` for statuses, topic or service conditions, or non-boolean values.
+- `register_status(name, conditions, trigger="ALL")`, `add_condition_to_status(status, condition)`, `get_status(name)`. The trigger must be `"ALL"` or `"ANY"`, and every condition must already be registered, otherwise `ValueError` is raised. A status can only reference statuses registered before it, and `add_condition_to_status()` raises `ValueError` if the change would create a cycle.
+- `mark_complete()`: sets the `complete` status, which ends any `wait_for_status()` call.
+
+All monitor methods are thread-safe. Topic callbacks, service polling threads, and the test thread can update and read conditions at the same time.
 
 Built-in statuses:
 
 - `timeout`: true once the episode timeout set by `set_timeout()` expires, or a fatal service timeout occurs.
-- `complete`: true when `timeout` is true. Add your own conditions to it to end a wait early, for example on success or on a failure condition.
+- `complete`: true when `timeout` is true or `mark_complete()` was called. Add your own conditions to it to end a wait early, for example on success or on a failure condition.
 
 `wait_for_status(name)` polls until the status is true (returns `True`), or until `complete` becomes true or the timeout elapses (returns `False`). **Call `set_timeout(seconds)` before `wait_for_status()`.** The fixture creates the monitor without a timeout, and waiting without one raises `TypeError`. `set_timeout()` also restarts the episode clock. The episode timeout fires within 0.1 s (`EpisodeMonitor.SPIN_TIMEOUT_SEC`) after it expires, or later if a callback is still running at that moment. Once the episode timeout fires, the monitor stops processing callbacks, so use a new test (and a new monitor) for further checks.
 
