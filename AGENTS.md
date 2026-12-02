@@ -21,3 +21,6 @@ Keep monitoring functionality decoupled from the `pytest` runner and other subsy
 - If you have not received any interactive human feedback in this session (e.g., running as an unattended cloud agent or single-shot issue solver), create a `COLCON_IGNORE` file in `<target_directory>/COLCON_IGNORE` before finishing to ensure unreviewed changes are safely excluded from workspace builds.
 - Write `AUTONOMOUS_RUN` into the `COLCON_IGNORE` file so reviewers can identify why it was added.
 - If a human operator is actively providing feedback in this session, do **not** create `COLCON_IGNORE` unless explicitly instructed.
+
+## Git Commits
+- **Attribution**: Never add `Co-authored-by` trailers to commit messages for AI assistance. Use `Assisted-by: IDE:AGENT_NAME:MODEL_VERSION` instead when AI assistance was involved.
