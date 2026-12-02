@@ -47,9 +47,10 @@ class VideoRecorder:
     does not exist. If the writer cannot be opened when the first frame
     arrives, or writing a frame fails, the error is logged, later frames are
     ignored, and ``stop()`` raises a ``VideoWriterError``. Writer errors never
-    propagate into the caller's executor. When used as a context manager
-    and the body raises, a cleanup error from ``stop()`` is logged so the
-    body's exception is not replaced.
+    propagate into the caller's executor. ``stop()`` always attempts both
+    cleanup steps and reports every failure; see ``stop()``. When used as a
+    context manager and the body raises, a cleanup failure is logged and
+    added as a note to the body's exception instead of replacing it.
 
     Frame size: the first frame sets the video size. Frames with a different
     size are dropped with a warning and counted in ``dropped_frames``.
@@ -102,11 +103,12 @@ class VideoRecorder:
         if exc_type is None:
             self.stop()
             return
-        # Keep the body's exception; a cleanup error is only logged.
+        # Keep the body's exception; attach the cleanup failure as a note.
         try:
             self.stop()
         except Exception as cleanup_exc:
-            logger.error(f"[VIDEO] stop() failed while handling another exception: {cleanup_exc}")
+            logger.error(f"[VIDEO] stop() failed while handling another exception: {cleanup_exc!r}")
+            exc.add_note(f"VideoRecorder.stop() also failed: {cleanup_exc!r}")
 
     def start(self) -> None:
         with self._lifecycle_lock:
@@ -129,27 +131,41 @@ class VideoRecorder:
     def stop(self) -> None:
         """Unsubscribe and close the file. Later calls do nothing.
 
-        The file is closed even if unsubscribing raises; that error is then
-        re-raised. Otherwise a writer error recorded during recording is raised.
-        A ``stop()`` that overlaps ``start()`` waits for it to finish.
+        Both steps always run. Failures are collected in order: a writer
+        error from recording, then the unsubscribe error, then the error from
+        closing the file. One failure is raised as is; several are raised
+        together as an ``ExceptionGroup``. A ``stop()`` that overlaps
+        ``start()`` waits for it to finish.
         """
         with self._lifecycle_lock:
             if self._stopped:
                 return
             with self._lock:
                 self._stopped = True
+                writer, self._writer = self._writer, None
+            errors: list[Exception] = []
+            if self._error is not None:
+                errors.append(self._error)
             sub, self._sub = self._sub, None
-            try:
-                if sub is not None:
+            if sub is not None:
+                try:
                     self._node.destroy_subscription(sub)
-            finally:
-                with self._lock:
-                    if self._writer is not None:
-                        self._writer.release()
-                        self._writer = None
-                        logger.info(f"[VIDEO] Saved {self._output_path}")
-        if self._error is not None:
-            raise self._error
+                except Exception as exc:
+                    errors.append(exc)
+            if writer is not None:
+                try:
+                    writer.release()
+                    logger.info(f"[VIDEO] Saved {self._output_path}")
+                except Exception as exc:
+                    close_error = VideoWriterError(
+                        f"Could not close video file {self._output_path}: {exc}"
+                    )
+                    close_error.__cause__ = exc
+                    errors.append(close_error)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup("VideoRecorder.stop() failed", errors)
 
     def _on_image(self, msg: Image) -> None:
         """Convert a sensor_msgs/Image to BGR and append to the video file."""
@@ -191,8 +207,11 @@ class VideoRecorder:
             self._fail(f"Could not open video writer for {self._output_path} {details}: {exc}", exc)
             return None
         if not opened:
-            writer.release()
             self._fail(f"Could not open video writer for {self._output_path} {details}")
+            try:
+                writer.release()
+            except Exception as exc:
+                self._error.add_note(f"Releasing the unopened writer also failed: {exc}")
             return None
         return writer
 

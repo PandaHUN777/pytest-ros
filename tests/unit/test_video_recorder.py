@@ -310,11 +310,12 @@ def test_context_manager_keeps_the_body_exception(tmp_path, caplog):
     node = StuckNode("caller")
     out = tmp_path / "out.mp4"
     with caplog.at_level("ERROR"):
-        with pytest.raises(ValueError, match="test failed"):
+        with pytest.raises(ValueError, match="test failed") as info:
             with VideoRecorder(node, "/camera", str(out)):
                 node.subscriptions[0].callback(frame_msg(0))
                 raise ValueError("test failed")
     assert "unsubscribe failed" in caplog.text
+    assert any("unsubscribe failed" in note for note in info.value.__notes__)
     assert len(read_frames(out)) == 1, "the file was not closed"
 def test_context_manager_raises_cleanup_error_without_body_exception(tmp_path):
     class StuckNode(FakeNode):
@@ -323,3 +324,60 @@ def test_context_manager_raises_cleanup_error_without_body_exception(tmp_path):
     with pytest.raises(RuntimeError, match="unsubscribe failed"):
         with VideoRecorder(StuckNode("caller"), "/camera", str(tmp_path / "out.mp4")):
             pass
+class ReleaseFailsWriter:
+    """A writer whose release() raises; ``opened`` controls isOpened()."""
+    opened = True
+    def __init__(self, *args):
+        pass
+    def isOpened(self):
+        return self.opened
+    def write(self, frame):
+        pass
+    def release(self):
+        raise cv2.error("release failed")
+def test_failing_release_of_unopened_writer_stays_out_of_the_callback(tmp_path, monkeypatch):
+    class Unopened(ReleaseFailsWriter):
+        opened = False
+    monkeypatch.setattr(recorder_module.cv2, "VideoWriter", Unopened)
+    node = FakeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.start()
+    node.subscriptions[0].callback(frame_msg(0))  # must not raise into the executor
+    with pytest.raises(recorder_module.VideoWriterError, match="Could not open") as info:
+        recorder.stop()
+    assert any("release failed" in note for note in info.value.__notes__)
+def test_failing_release_in_stop_is_raised_and_writer_detached(tmp_path, monkeypatch):
+    monkeypatch.setattr(recorder_module.cv2, "VideoWriter", ReleaseFailsWriter)
+    node = FakeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.start()
+    callback = node.subscriptions[0].callback
+    callback(frame_msg(0))
+    with pytest.raises(recorder_module.VideoWriterError, match="Could not close") as info:
+        recorder.stop()
+    assert isinstance(info.value.__cause__, cv2.error)
+    assert recorder._writer is None
+    assert node.subscriptions == [], "unsubscribe was skipped"
+    callback(frame_msg(0))  # late frame: ignored, no new writer
+    assert recorder._writer is None
+    recorder.stop()
+def test_all_stop_failures_are_raised_together(tmp_path, monkeypatch):
+    class FailingWriter(ReleaseFailsWriter):
+        def write(self, frame):
+            raise cv2.error("disk full")
+    class StuckNode(FakeNode):
+        def destroy_subscription(self, sub):
+            raise RuntimeError("unsubscribe failed")
+    monkeypatch.setattr(recorder_module.cv2, "VideoWriter", FailingWriter)
+    node = StuckNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.start()
+    node.subscriptions[0].callback(frame_msg(0))
+    with pytest.raises(ExceptionGroup) as info:
+        recorder.stop()
+    messages = [str(e) for e in info.value.exceptions]
+    assert len(messages) == 3
+    assert "Could not write" in messages[0]
+    assert messages[1] == "unsubscribe failed"
+    assert "Could not close" in messages[2]
+    recorder.stop()
