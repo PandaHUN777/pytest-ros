@@ -1,15 +1,20 @@
 import cv2
 import logging
 import numpy as np
+import os
 import threading
 
 from pytest_ros import RCLPY_AVAILABLE
 if RCLPY_AVAILABLE:
-    import rclpy
     from rclpy.node import Node
     from sensor_msgs.msg import Image
 
 logger = logging.getLogger(__name__)
+
+
+class VideoWriterError(RuntimeError):
+    """Raised when the MP4 file cannot be opened for writing."""
+
 
 class VideoRecorder:
     """
@@ -23,6 +28,27 @@ class VideoRecorder:
         recorder.start()
         # ... run test ...
         recorder.stop()   # flushes and closes the file
+
+    or::
+        with VideoRecorder(node, CAMERA_TOPIC, "/tmp/sim_logs/run.mp4"):
+            ...  # run test
+
+    The caller owns ``node`` and must keep it spinning, for example with
+    ``ros_monitor.node``. The recorder only creates and destroys its own
+    subscription and video file. It never spins, destroys, or shuts down
+    the node or its ROS context.
+
+    Lifecycle: a recorder records once. ``start()`` raises ``RuntimeError``
+    if it was already called. ``stop()`` unsubscribes and closes the file;
+    calling it again does nothing.
+
+    Errors: ``start()`` raises ``VideoWriterError`` if the output directory
+    does not exist. If the writer cannot be opened when the first frame
+    arrives, the error is logged, later frames are ignored, and ``stop()``
+    raises the ``VideoWriterError``.
+
+    Frame size: the first frame sets the video size. Frames with a different
+    size are dropped with a warning and counted in ``dropped_frames``.
     """
 
     def __init__(
@@ -32,35 +58,80 @@ class VideoRecorder:
             output_path: str, 
             fps: int = 12
         ):
-        if type(node) is str:
-            rclpy.init()
-            node = rclpy.create_node(node)
+        if isinstance(node, str):
+            raise TypeError(
+                "VideoRecorder needs a spinning rclpy node, not a node name; "
+                "pass one such as ros_monitor.node"
+            )
         self._node = node
         self._output_path = output_path
         self._fps = fps
         self._writer: cv2.VideoWriter | None = None
+        self._frame_size: tuple[int, int] | None = None
+        self._error: VideoWriterError | None = None
+        self._dropped_frames = 0
         self._lock = threading.Lock()
         self._sub = None
         self._topic = topic
+        self._started = False
+        self._stopped = False
+
+    @property
+    def error(self) -> "VideoWriterError | None":
+        """The writer error, if opening the video file failed."""
+        return self._error
+
+    @property
+    def dropped_frames(self) -> int:
+        """Number of frames dropped because their size differed from the first frame."""
+        return self._dropped_frames
+
+    def __enter__(self) -> "VideoRecorder":
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.stop()
 
     def start(self) -> None:
+        if self._started:
+            raise RuntimeError("VideoRecorder.start() can only be called once")
+        directory = os.path.dirname(os.path.abspath(self._output_path))
+        if not os.path.isdir(directory):
+            raise VideoWriterError(
+                f"Cannot record to {self._output_path}: directory {directory} does not exist"
+            )
         self._sub = self._node.create_subscription(
             Image,
             self._topic,
             self._on_image,
             10,
         )
+        self._started = True
         logger.info(f"[VIDEO] Recording {self._topic} → {self._output_path}")
 
     def stop(self) -> None:
-        if self._sub is not None:
-            self._node.destroy_subscription(self._sub)
-            self._sub = None
+        """Unsubscribe and close the file. Later calls do nothing.
+
+        The file is closed even if unsubscribing raises; that error is then
+        re-raised. Otherwise a writer error recorded during recording is raised.
+        """
         with self._lock:
-            if self._writer is not None:
-                self._writer.release()
-                self._writer = None
-                logger.info(f"[VIDEO] Saved {self._output_path}")
+            if self._stopped:
+                return
+            self._stopped = True
+        sub, self._sub = self._sub, None
+        try:
+            if sub is not None:
+                self._node.destroy_subscription(sub)
+        finally:
+            with self._lock:
+                if self._writer is not None:
+                    self._writer.release()
+                    self._writer = None
+                    logger.info(f"[VIDEO] Saved {self._output_path}")
+        if self._error is not None:
+            raise self._error
 
     def _on_image(self, msg: Image) -> None:
         """Convert a sensor_msgs/Image to BGR and append to the video file."""
@@ -69,14 +140,33 @@ class VideoRecorder:
         except Exception as exc:
             logger.warning(f"[VIDEO] Frame decode error: {exc}")
             return
+        h, w = frame.shape[:2]
 
         with self._lock:
+            if self._stopped or self._error is not None:
+                return
             if self._writer is None:
-                h, w = frame.shape[:2]
                 fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                self._writer = cv2.VideoWriter(
+                writer = cv2.VideoWriter(
                     self._output_path, fourcc, self._fps, (w, h)
                 )
+                if not writer.isOpened():
+                    writer.release()
+                    self._error = VideoWriterError(
+                        f"Could not open video writer for {self._output_path} "
+                        f"(codec mp4v, {w}x{h} at {self._fps} fps)"
+                    )
+                    logger.error(f"[VIDEO] {self._error}")
+                    return
+                self._writer = writer
+                self._frame_size = (w, h)
+            elif (w, h) != self._frame_size:
+                self._dropped_frames += 1
+                logger.warning(
+                    f"[VIDEO] Dropping {w}x{h} frame; recording size is "
+                    f"{self._frame_size[0]}x{self._frame_size[1]}"
+                )
+                return
             self._writer.write(frame)
 
     @staticmethod

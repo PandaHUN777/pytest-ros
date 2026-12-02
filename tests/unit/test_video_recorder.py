@@ -6,12 +6,11 @@ import cv2
 import numpy as np
 import pytest
 
-from support.fake_ros import FakeImage, FakeNode, FakeRclpy, import_video_recorder
+from support.fake_ros import FakeImage, FakeNode, import_video_recorder
 
 recorder_module = import_video_recorder()
 VideoRecorder = recorder_module.VideoRecorder
 
-ISSUE_9 = "#9: recorder resource ownership and writer validation; https://github.com/seantfish/pytest-ros/issues/9"
 
 
 @pytest.fixture(autouse=True)
@@ -19,11 +18,6 @@ def fake_image_type(monkeypatch):
     monkeypatch.setattr(recorder_module, "Image", FakeImage, raising=False)
 
 
-@pytest.fixture
-def fake_rclpy(monkeypatch):
-    rclpy = FakeRclpy()
-    monkeypatch.setattr(recorder_module, "rclpy", rclpy, raising=False)
-    return rclpy
 
 
 def frame_msg(value, height=48, width=64):
@@ -106,40 +100,114 @@ def test_stop_twice_is_safe(tmp_path):
     node.subscriptions[0].callback(frame_msg(0))
     recorder.stop()
     recorder.stop()
-
-
-def test_node_name_creates_a_node_when_ros_is_not_initialized(tmp_path, fake_rclpy):
-    recorder = VideoRecorder("recorder", "/camera", str(tmp_path / "out.mp4"))
-    assert fake_rclpy.events == ["init"]
-    assert recorder._node.name == "recorder"
-
-
-# Open defects from issue #9.
-
-@pytest.mark.xfail(reason=ISSUE_9, strict=True)
-def test_node_name_with_existing_ros_context(tmp_path, fake_rclpy):
-    fake_rclpy.init()
-    recorder = VideoRecorder("recorder", "/camera", str(tmp_path / "out.mp4"))
+    assert node.subscriptions == []
+    assert not node.destroyed
+def test_node_name_is_rejected(tmp_path):
+    with pytest.raises(TypeError, match="spinning rclpy node"):
+        VideoRecorder("recorder", "/camera", str(tmp_path / "out.mp4"))
+def test_start_twice_raises(tmp_path):
+    node = FakeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.start()
+    with pytest.raises(RuntimeError, match="only be called once"):
+        recorder.start()
+    assert len(node.subscriptions) == 1
+    recorder.stop()
+def test_start_after_stop_raises(tmp_path):
+    node = FakeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
     recorder.start()
     recorder.stop()
-    assert fake_rclpy.ok(), "the recorder shut down a context it did not create"
-
-
-@pytest.mark.xfail(reason=ISSUE_9, strict=True)
-def test_stop_releases_recorder_owned_node_and_context(tmp_path, fake_rclpy):
-    recorder = VideoRecorder("recorder", "/camera", str(tmp_path / "out.mp4"))
-    node = recorder._node
+    with pytest.raises(RuntimeError, match="only be called once"):
+        recorder.start()
+    assert node.subscriptions == []
+def test_stop_without_start_is_safe(tmp_path):
+    node = FakeNode("caller")
+    VideoRecorder(node, "/camera", str(tmp_path / "out.mp4")).stop()
+    assert not node.destroyed
+def test_frames_after_stop_are_ignored(tmp_path):
+    node = FakeNode("caller")
+    out = tmp_path / "out.mp4"
+    recorder = VideoRecorder(node, "/camera", str(out))
     recorder.start()
+    callback = node.subscriptions[0].callback
+    callback(frame_msg(0))
     recorder.stop()
-    assert node.destroyed
-    assert not fake_rclpy.ok()
-
-
-@pytest.mark.xfail(reason=ISSUE_9, strict=True)
-def test_writer_failure_raises(tmp_path):
+    callback(frame_msg(0))  # a callback already queued by the executor
+    assert recorder._writer is None
+    assert len(read_frames(out)) == 1
+def test_context_manager_records_and_stops(tmp_path):
+    node = FakeNode("caller")
+    out = tmp_path / "out.mp4"
+    with VideoRecorder(node, "/camera", str(out)):
+        node.subscriptions[0].callback(frame_msg(0))
+    assert node.subscriptions == []
+    assert not node.destroyed
+    assert len(read_frames(out)) == 1
+def test_context_manager_stops_when_the_body_raises(tmp_path):
+    node = FakeNode("caller")
+    with pytest.raises(ValueError):
+        with VideoRecorder(node, "/camera", str(tmp_path / "out.mp4")):
+            raise ValueError("test failed")
+    assert node.subscriptions == []
+def test_missing_output_directory_raises_on_start(tmp_path):
     node = FakeNode("caller")
     recorder = VideoRecorder(node, "/camera", str(tmp_path / "missing_dir" / "out.mp4"))
-    with pytest.raises(Exception):
+    with pytest.raises(recorder_module.VideoWriterError, match="does not exist"):
         recorder.start()
+    assert node.subscriptions == []
+def test_writer_open_failure_is_raised_by_stop(tmp_path, monkeypatch, caplog):
+    class ClosedWriter:
+        released = False
+        def __init__(self, *args):
+            pass
+        def isOpened(self):
+            return False
+        def release(self):
+            ClosedWriter.released = True
+        def write(self, frame):
+            raise AssertionError("write() called on an unopened writer")
+    monkeypatch.setattr(recorder_module.cv2, "VideoWriter", ClosedWriter)
+    node = FakeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.start()
+    with caplog.at_level("ERROR"):
         node.subscriptions[0].callback(frame_msg(0))
+    assert "Could not open video writer" in caplog.text
+    assert isinstance(recorder.error, recorder_module.VideoWriterError)
+    assert ClosedWriter.released
+    node.subscriptions[0].callback(frame_msg(0))  # ignored, no retry
+    with pytest.raises(recorder_module.VideoWriterError, match="Could not open"):
+        recorder.stop()
+    assert node.subscriptions == []
+    recorder.stop()  # terminal: does not raise again
+def test_frames_with_a_different_size_are_dropped(tmp_path, caplog):
+    node = FakeNode("caller")
+    out = tmp_path / "out.mp4"
+    recorder = VideoRecorder(node, "/camera", str(out))
+    recorder.start()
+    callback = node.subscriptions[0].callback
+    callback(frame_msg(0))
+    with caplog.at_level("WARNING"):
+        callback(frame_msg(0, height=24, width=32))
+    callback(frame_msg(0))
     recorder.stop()
+    assert recorder.dropped_frames == 1
+    assert "Dropping 32x24 frame" in caplog.text
+    frames = read_frames(out)
+    assert len(frames) == 2
+    assert all(f.shape == (48, 64, 3) for f in frames)
+def test_unsubscribe_failure_still_closes_the_file(tmp_path):
+    class StuckNode(FakeNode):
+        def destroy_subscription(self, sub):
+            raise RuntimeError("unsubscribe failed")
+    node = StuckNode("caller")
+    out = tmp_path / "out.mp4"
+    recorder = VideoRecorder(node, "/camera", str(out))
+    recorder.start()
+    node.subscriptions[0].callback(frame_msg(0))
+    with pytest.raises(RuntimeError, match="unsubscribe failed"):
+        recorder.stop()
+    assert recorder._writer is None
+    assert len(read_frames(out)) == 1
+    recorder.stop()  # terminal: no second unsubscribe attempt

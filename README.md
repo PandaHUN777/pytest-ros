@@ -164,7 +164,7 @@ def test_demo_talker(ros_process_manager, ros_monitor):
 
 `VideoRecorder` writes a `sensor_msgs/Image` topic to an MP4 file.
 
-Pass it a node that is already spinning, such as `ros_monitor.node`. The output directory must already exist.
+Pass it a node that is already spinning, such as `ros_monitor.node`. The recorder never spins, destroys, or shuts down that node or its ROS context. Passing a node name instead of a node raises `TypeError`. The output directory must already exist; `start()` raises `VideoWriterError` if it does not.
 
 ```python
 from pytest_ros.video_recorder import VideoRecorder
@@ -179,7 +179,11 @@ def test_camera(ros_monitor, tmp_path):
         recorder.stop()  # unsubscribes and closes the file
 ```
 
-The file is created when the first frame arrives, so no file is created if no frame is received. `stop()` does not destroy the node.
+The recorder can also be used as a context manager: `with VideoRecorder(...):` calls `start()` on entry and `stop()` on exit.
+
+The file is created when the first frame arrives, so no file is created if no frame is received. If the writer cannot be opened at that point (for example, the `mp4v` codec is unavailable), the error is logged and `stop()` raises `VideoWriterError`. The first frame sets the video size; later frames with a different size are dropped with a warning and counted in `recorder.dropped_frames`.
+
+Each recorder records once. Calling `start()` a second time raises `RuntimeError`. `stop()` unsubscribes and closes the file, closing the file even if unsubscribing fails. Calling `stop()` again does nothing.
 
 ## Development
 
