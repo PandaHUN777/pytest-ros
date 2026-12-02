@@ -157,8 +157,11 @@ class ROSProcessManager(MultiProcessManager):
     Manages ROS 2 launch files.
 
     Example:
-    with orch.launch(package_name='my_package', launch_file='my_launch.py', arguments=['arg1:=value1']):
-        # Run tests that depend on the launched ROS nodes
+        .. code-block:: python
+
+            with orch.launch(package_name='my_package', launch_file='my_launch.py', arguments=['arg1:=value1']):
+                ...  # Run tests that depend on the launched ROS nodes
+
     Leaving the ``with`` block stops the launch (see ``stop_process``).
     """
     def __init__(self, grace_period=DEFAULT_GRACE_PERIOD):
