@@ -45,8 +45,11 @@ class VideoRecorder:
 
     Errors: ``start()`` raises ``VideoWriterError`` if the output directory
     does not exist. If the writer cannot be opened when the first frame
-    arrives, the error is logged, later frames are ignored, and ``stop()``
-    raises the ``VideoWriterError``.
+    arrives, or writing a frame fails, the error is logged, later frames are
+    ignored, and ``stop()`` raises a ``VideoWriterError``. Writer errors never
+    propagate into the caller's executor. When used as a context manager
+    and the body raises, a cleanup error from ``stop()`` is logged so the
+    body's exception is not replaced.
 
     Frame size: the first frame sets the video size. Frames with a different
     size are dropped with a warning and counted in ``dropped_frames``.
@@ -96,7 +99,14 @@ class VideoRecorder:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self.stop()
+        if exc_type is None:
+            self.stop()
+            return
+        # Keep the body's exception; a cleanup error is only logged.
+        try:
+            self.stop()
+        except Exception as cleanup_exc:
+            logger.error(f"[VIDEO] stop() failed while handling another exception: {cleanup_exc}")
 
     def start(self) -> None:
         with self._lifecycle_lock:
@@ -154,19 +164,9 @@ class VideoRecorder:
             if self._stopped or self._error is not None:
                 return
             if self._writer is None:
-                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                writer = cv2.VideoWriter(
-                    self._output_path, fourcc, self._fps, (w, h)
-                )
-                if not writer.isOpened():
-                    writer.release()
-                    self._error = VideoWriterError(
-                        f"Could not open video writer for {self._output_path} "
-                        f"(codec mp4v, {w}x{h} at {self._fps} fps)"
-                    )
-                    logger.error(f"[VIDEO] {self._error}")
+                self._writer = self._open_writer(w, h)
+                if self._writer is None:
                     return
-                self._writer = writer
                 self._frame_size = (w, h)
             elif (w, h) != self._frame_size:
                 self._dropped_frames += 1
@@ -175,7 +175,32 @@ class VideoRecorder:
                     f"{self._frame_size[0]}x{self._frame_size[1]}"
                 )
                 return
-            self._writer.write(frame)
+            try:
+                self._writer.write(frame)
+            except Exception as exc:
+                self._fail(f"Could not write a frame to {self._output_path}: {exc}", exc)
+
+    def _open_writer(self, w: int, h: int) -> "cv2.VideoWriter | None":
+        """Open the writer, or record a VideoWriterError and return None. Caller holds _lock."""
+        details = f"(codec mp4v, {w}x{h} at {self._fps} fps)"
+        try:
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(self._output_path, fourcc, self._fps, (w, h))
+            opened = writer.isOpened()
+        except Exception as exc:
+            self._fail(f"Could not open video writer for {self._output_path} {details}: {exc}", exc)
+            return None
+        if not opened:
+            writer.release()
+            self._fail(f"Could not open video writer for {self._output_path} {details}")
+            return None
+        return writer
+
+    def _fail(self, message: str, cause: "BaseException | None" = None) -> None:
+        """Record a writer error for stop() to raise; later frames are ignored. Caller holds _lock."""
+        self._error = VideoWriterError(message)
+        self._error.__cause__ = cause
+        logger.error(f"[VIDEO] {message}")
 
     @staticmethod
     def _decode(msg: Image) -> np.ndarray:

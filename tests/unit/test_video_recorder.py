@@ -267,3 +267,59 @@ def test_concurrent_starts_create_one_subscription(tmp_path):
     assert len(node.subscriptions) == 1
     recorder.stop()
     assert node.subscriptions == []
+def test_writer_constructor_exception_is_deferred_to_stop(tmp_path, monkeypatch):
+    def broken_writer(*args):
+        raise cv2.error("backend crashed")
+    monkeypatch.setattr(recorder_module.cv2, "VideoWriter", broken_writer)
+    node = FakeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.start()
+    node.subscriptions[0].callback(frame_msg(0))  # must not raise into the executor
+    node.subscriptions[0].callback(frame_msg(0))
+    with pytest.raises(recorder_module.VideoWriterError, match="Could not open") as info:
+        recorder.stop()
+    assert isinstance(info.value.__cause__, cv2.error)
+    assert node.subscriptions == []
+def test_write_exception_is_deferred_and_the_writer_closed(tmp_path, monkeypatch):
+    class FailingWriter:
+        released = False
+        writes = 0
+        def __init__(self, *args):
+            pass
+        def isOpened(self):
+            return True
+        def write(self, frame):
+            FailingWriter.writes += 1
+            raise cv2.error("disk full")
+        def release(self):
+            FailingWriter.released = True
+    monkeypatch.setattr(recorder_module.cv2, "VideoWriter", FailingWriter)
+    node = FakeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.start()
+    node.subscriptions[0].callback(frame_msg(0))
+    node.subscriptions[0].callback(frame_msg(0))  # ignored after the error
+    assert FailingWriter.writes == 1
+    with pytest.raises(recorder_module.VideoWriterError, match="Could not write"):
+        recorder.stop()
+    assert FailingWriter.released
+def test_context_manager_keeps_the_body_exception(tmp_path, caplog):
+    class StuckNode(FakeNode):
+        def destroy_subscription(self, sub):
+            raise RuntimeError("unsubscribe failed")
+    node = StuckNode("caller")
+    out = tmp_path / "out.mp4"
+    with caplog.at_level("ERROR"):
+        with pytest.raises(ValueError, match="test failed"):
+            with VideoRecorder(node, "/camera", str(out)):
+                node.subscriptions[0].callback(frame_msg(0))
+                raise ValueError("test failed")
+    assert "unsubscribe failed" in caplog.text
+    assert len(read_frames(out)) == 1, "the file was not closed"
+def test_context_manager_raises_cleanup_error_without_body_exception(tmp_path):
+    class StuckNode(FakeNode):
+        def destroy_subscription(self, sub):
+            raise RuntimeError("unsubscribe failed")
+    with pytest.raises(RuntimeError, match="unsubscribe failed"):
+        with VideoRecorder(StuckNode("caller"), "/camera", str(tmp_path / "out.mp4")):
+            pass

@@ -179,9 +179,9 @@ def test_camera(ros_monitor, tmp_path):
         recorder.stop()  # unsubscribes and closes the file
 ```
 
-The recorder can also be used as a context manager: `with VideoRecorder(...):` calls `start()` on entry and `stop()` on exit.
+The recorder can also be used as a context manager: `with VideoRecorder(...):` calls `start()` on entry and `stop()` on exit. If the body raises, an error from `stop()` is logged instead of replacing the body's exception.
 
-The file is created when the first frame arrives, so no file is created if no frame is received. If the writer cannot be opened at that point (for example, the `mp4v` codec is unavailable), the error is logged and `stop()` raises `VideoWriterError`. The first frame sets the video size; later frames with a different size are dropped with a warning and counted in `recorder.dropped_frames`.
+The file is created when the first frame arrives, so no file is created if no frame is received. If the writer cannot be opened at that point (for example, the `mp4v` codec is unavailable), or writing a frame fails, the error is logged, later frames are ignored, and `stop()` raises `VideoWriterError`. The first frame sets the video size; later frames with a different size are dropped with a warning and counted in `recorder.dropped_frames`.
 
 Each recorder records once. Calling `start()` a second time, or after `stop()`, raises `RuntimeError`. `start()` and `stop()` can be called from different threads; a `stop()` that overlaps `start()` waits for it and then removes the subscription. `stop()` unsubscribes and closes the file, closing the file even if unsubscribing fails. Calling `stop()` again does nothing.
 
