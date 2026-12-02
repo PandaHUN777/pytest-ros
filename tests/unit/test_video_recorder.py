@@ -1,5 +1,6 @@
 """VideoRecorder subscription and file output with a fake node (issue #9)."""
 
+import threading
 from types import SimpleNamespace
 
 import cv2
@@ -123,8 +124,12 @@ def test_start_after_stop_raises(tmp_path):
     assert node.subscriptions == []
 def test_stop_without_start_is_safe(tmp_path):
     node = FakeNode("caller")
-    VideoRecorder(node, "/camera", str(tmp_path / "out.mp4")).stop()
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    recorder.stop()
     assert not node.destroyed
+    with pytest.raises(RuntimeError, match="only be called once"):
+        recorder.start()
+    assert node.subscriptions == []
 def test_frames_after_stop_are_ignored(tmp_path):
     node = FakeNode("caller")
     out = tmp_path / "out.mp4"
@@ -211,3 +216,54 @@ def test_unsubscribe_failure_still_closes_the_file(tmp_path):
     assert recorder._writer is None
     assert len(read_frames(out)) == 1
     recorder.stop()  # terminal: no second unsubscribe attempt
+class PausedSubscribeNode(FakeNode):
+    """Blocks in create_subscription() until ``release`` is set."""
+    def __init__(self, name):
+        super().__init__(name)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+    def create_subscription(self, *args):
+        self.entered.set()
+        assert self.release.wait(5), "test never released create_subscription()"
+        return super().create_subscription(*args)
+def run_in_thread(fn, errors):
+    def target():
+        try:
+            fn()
+        except Exception as exc:
+            errors.append(exc)
+    thread = threading.Thread(target=target)
+    thread.start()
+    return thread
+def test_stop_during_start_waits_and_removes_the_subscription(tmp_path):
+    node = PausedSubscribeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    errors = []
+    starter = run_in_thread(recorder.start, errors)
+    assert node.entered.wait(5)
+    stopper = run_in_thread(recorder.stop, errors)
+    stopper.join(0.1)
+    assert stopper.is_alive(), "stop() ran while start() was creating the subscription"
+    node.release.set()
+    starter.join(5)
+    stopper.join(5)
+    assert not starter.is_alive() and not stopper.is_alive()
+    assert errors == []
+    assert node.subscriptions == [], "the subscription was orphaned"
+    assert not node.destroyed
+def test_concurrent_starts_create_one_subscription(tmp_path):
+    node = PausedSubscribeNode("caller")
+    recorder = VideoRecorder(node, "/camera", str(tmp_path / "out.mp4"))
+    errors = []
+    first = run_in_thread(recorder.start, errors)
+    assert node.entered.wait(5)
+    second = run_in_thread(recorder.start, errors)
+    second.join(0.1)
+    assert second.is_alive(), "the second start() did not wait for the first"
+    node.release.set()
+    first.join(5)
+    second.join(5)
+    assert len(errors) == 1 and "only be called once" in str(errors[0])
+    assert len(node.subscriptions) == 1
+    recorder.stop()
+    assert node.subscriptions == []

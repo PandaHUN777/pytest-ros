@@ -39,7 +39,8 @@ class VideoRecorder:
     the node or its ROS context.
 
     Lifecycle: a recorder records once. ``start()`` raises ``RuntimeError``
-    if it was already called. ``stop()`` unsubscribes and closes the file;
+    if it was already called or the recorder was stopped. ``start()`` and
+    ``stop()`` may be called from different threads; they run one at a time. ``stop()`` unsubscribes and closes the file;
     calling it again does nothing.
 
     Errors: ``start()`` raises ``VideoWriterError`` if the output directory
@@ -70,7 +71,11 @@ class VideoRecorder:
         self._frame_size: tuple[int, int] | None = None
         self._error: VideoWriterError | None = None
         self._dropped_frames = 0
+        # _lock guards the writer and is shared with image callbacks.
+        # _lifecycle_lock serializes start() and stop(); callbacks never take it.
+        # Order when both are held: _lifecycle_lock, then _lock.
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
         self._sub = None
         self._topic = topic
         self._started = False
@@ -94,20 +99,21 @@ class VideoRecorder:
         self.stop()
 
     def start(self) -> None:
-        if self._started:
-            raise RuntimeError("VideoRecorder.start() can only be called once")
-        directory = os.path.dirname(os.path.abspath(self._output_path))
-        if not os.path.isdir(directory):
-            raise VideoWriterError(
-                f"Cannot record to {self._output_path}: directory {directory} does not exist"
+        with self._lifecycle_lock:
+            if self._started or self._stopped:
+                raise RuntimeError("VideoRecorder.start() can only be called once")
+            directory = os.path.dirname(os.path.abspath(self._output_path))
+            if not os.path.isdir(directory):
+                raise VideoWriterError(
+                    f"Cannot record to {self._output_path}: directory {directory} does not exist"
+                )
+            self._sub = self._node.create_subscription(
+                Image,
+                self._topic,
+                self._on_image,
+                10,
             )
-        self._sub = self._node.create_subscription(
-            Image,
-            self._topic,
-            self._on_image,
-            10,
-        )
-        self._started = True
+            self._started = True
         logger.info(f"[VIDEO] Recording {self._topic} → {self._output_path}")
 
     def stop(self) -> None:
@@ -115,21 +121,23 @@ class VideoRecorder:
 
         The file is closed even if unsubscribing raises; that error is then
         re-raised. Otherwise a writer error recorded during recording is raised.
+        A ``stop()`` that overlaps ``start()`` waits for it to finish.
         """
-        with self._lock:
+        with self._lifecycle_lock:
             if self._stopped:
                 return
-            self._stopped = True
-        sub, self._sub = self._sub, None
-        try:
-            if sub is not None:
-                self._node.destroy_subscription(sub)
-        finally:
             with self._lock:
-                if self._writer is not None:
-                    self._writer.release()
-                    self._writer = None
-                    logger.info(f"[VIDEO] Saved {self._output_path}")
+                self._stopped = True
+            sub, self._sub = self._sub, None
+            try:
+                if sub is not None:
+                    self._node.destroy_subscription(sub)
+            finally:
+                with self._lock:
+                    if self._writer is not None:
+                        self._writer.release()
+                        self._writer = None
+                        logger.info(f"[VIDEO] Saved {self._output_path}")
         if self._error is not None:
             raise self._error
 
