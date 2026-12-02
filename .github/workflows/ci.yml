@@ -3,10 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
-    # Skip runs where only documentation changed.
-    paths-ignore: ["**.md", "**.txt", "**.rst"]
+    # Skip runs where only documentation or .github/ changed.
+    paths-ignore: ["**.md", "**.txt", "**.rst", ".github/**"]
   pull_request:
-    paths-ignore: ["**.md", "**.txt", "**.rst"]
+    paths-ignore: ["**.md", "**.txt", "**.rst", ".github/**"]
   workflow_dispatch:
 
 permissions:
