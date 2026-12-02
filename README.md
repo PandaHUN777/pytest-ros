@@ -10,8 +10,8 @@ A pytest plugin for integration testing of ROS 2 systems.
 
 ## Compatibility
 
-- **Python:** 3.10 or newer, and it must be the interpreter your ROS 2 `rclpy` was built for.
-- **ROS:** ROS 2 distributions with Python 3.10+ `rclpy`, such as Humble (Python 3.10) and Jazzy (Python 3.12). CI tests Jazzy.
+- **Python:** 3.11 or newer, and it must be the interpreter your ROS 2 `rclpy` was built for.
+- **ROS:** ROS 2 distributions with Python 3.11+ `rclpy`, such as Jazzy (Python 3.12). CI tests Jazzy. Humble (Python 3.10) is no longer supported.
 - **OS:** Linux. Process management uses POSIX process groups (`os.setsid`, `os.killpg`), so Windows is not supported.
 
 ## Dependencies
@@ -164,7 +164,7 @@ def test_demo_talker(ros_process_manager, ros_monitor):
 
 `VideoRecorder` writes a `sensor_msgs/Image` topic to an MP4 file.
 
-Pass it a node that is already spinning, such as `ros_monitor.node`. The output directory must already exist.
+Pass it a node that is already spinning, such as `ros_monitor.node`. The recorder never spins, destroys, or shuts down that node or its ROS context. Passing a node name instead of a node raises `TypeError`. The output directory must already exist; `start()` raises `VideoWriterError` if it does not.
 
 ```python
 from pytest_ros.video_recorder import VideoRecorder
@@ -179,7 +179,11 @@ def test_camera(ros_monitor, tmp_path):
         recorder.stop()  # unsubscribes and closes the file
 ```
 
-The file is created when the first frame arrives, so no file is created if no frame is received. `stop()` does not destroy the node.
+The recorder can also be used as a context manager: `with VideoRecorder(...):` calls `start()` on entry and `stop()` on exit. If the body raises, an error from `stop()` is logged and added as a note to the body's exception instead of replacing it.
+
+The file is created when the first frame arrives, so no file is created if no frame is received. If the writer cannot be opened at that point (for example, the `mp4v` codec is unavailable), or writing a frame fails, the error is logged, later frames are ignored, and `stop()` raises `VideoWriterError`. The first frame sets the video size; later frames with a different size are dropped with a warning and counted in `recorder.dropped_frames`.
+
+Each recorder records once. Calling `start()` a second time, or after `stop()`, raises `RuntimeError`. `start()` and `stop()` can be called from different threads; a `stop()` that overlaps `start()` waits for it and then removes the subscription. `stop()` always tries both to unsubscribe and to close the file. If one step fails it raises that error; if several things failed (including a writer error from recording) it raises them together in an `ExceptionGroup`. Calling `stop()` again does nothing.
 
 ## Development
 
